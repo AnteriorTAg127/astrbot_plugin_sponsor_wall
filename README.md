@@ -1,14 +1,47 @@
-# astrbot-plugin-helloworld
+# astrbot_plugin_sponsor_wall — 赞助贡献榜
 
-AstrBot 插件模板 / A template plugin for AstrBot plugin feature
+在 Web 后台登记赞助者（QQ 号）与每笔赞助金额，自动拉取昵称；用户发送 `/贡献排行` 即可获得一张渲染精美的赞助贡献榜图片（头像、昵称、QQ 号、金额等，显示字段与排序规则后台可配）。
 
-> [!NOTE]
-> This repo is just a template of [AstrBot](https://github.com/AstrBotDevs/AstrBot) Plugin.
-> 
-> [AstrBot](https://github.com/AstrBotDevs/AstrBot) is an agentic assistant for both personal and group conversations. It can be deployed across dozens of mainstream instant messaging platforms, including QQ, Telegram, Feishu, DingTalk, Slack, LINE, Discord, Matrix, etc. In addition, it provides a reliable and extensible conversational AI infrastructure for individuals, developers, and teams. Whether you need a personal AI companion, an intelligent customer support agent, an automation assistant, or an enterprise knowledge base, AstrBot enables you to quickly build AI applications directly within your existing messaging workflows.
+## 功能
 
-# Supports
+- `/贡献排行 [N]`：渲染赞助贡献榜图片，支持只显示前 N 名
+- 按人聚合：同一赞助者多笔赞助自动合并为总额，可展开查看每笔明细
+- 昵称自动拉取：后台只需填 QQ 号，通过 OneBot `get_stranger_info` 自动获取昵称，失败指数退避重试（最小 60s，重启不丢队列），一直失败可手动补填
+- 显示配置：标题/副标题、昵称/QQ/金额/次数字段开关、QQ 号打码、主题色、排序规则（金额降序/时间倒序/金额升序）、默认条数，改完可**实时预览**渲染效果图
+- 渲染降级链：HTML 渲染失败自动降级为文本图/纯文本榜单，绝不失效
+- 数据存储：SQLite（aiosqlite），全部数据与配置存于 `data/plugin_data/astrbot_plugin_sponsor_wall/`
 
-- [AstrBot Repo](https://github.com/AstrBotDevs/AstrBot)
-- [AstrBot Plugin Development Docs (Chinese)](https://docs.astrbot.app/dev/star/plugin-new.html)
-- [AstrBot Plugin Development Docs (English)](https://docs.astrbot.app/en/dev/star/plugin-new.html)
+## 安装
+
+在 AstrBot 插件市场搜索「赞助贡献榜」安装，或手动克隆到 `data/plugins/`：
+
+```bash
+git clone https://github.com/AnteriorTAg127/astrbot_plugin_sponsor_wall
+```
+
+依赖：`aiosqlite>=0.21.0`（AstrBot 安装插件时自动安装）。
+
+## 指令
+
+| 指令 | 参数 | 说明 |
+|------|------|------|
+| /贡献排行 | [N]（可选） | 渲染赞助贡献榜图片；N 为正整数时只显示前 N 名 |
+
+> 仅支持 QQ（aiocqhttp）平台；其他平台触发会提示不支持。
+
+## 配置与后台管理
+
+插件安装后，在 AstrBot WebUI 的插件页面打开「赞助贡献榜管理」：
+
+- **赞助者管理**：添加赞助者（填 QQ 号 + 金额 + 备注即可，昵称自动拉取）、按人展开查看/增删每笔赞助、编辑昵称、删除记录
+- **显示设置**：配置图片标题/副标题、显示字段开关、打码、排序、条数、主题色；点「预览」实时查看渲染效果
+
+所有配置存于数据库，无需（也不使用）AstrBot 原生插件配置面板。
+
+## 开发
+
+详见 `开发/` 目录下的设计文档（PRD、分工、测试、调试记录，不随插件发布）。
+
+## License
+
+MIT

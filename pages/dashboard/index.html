@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>赞助贡献榜 - 后台</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <!-- 顶栏：插件名 + tab 切换 -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span class="brand-name">赞助贡献榜</span>
+        <span class="brand-sub">后台管理</span>
+      </div>
+      <nav class="tabs" role="tablist">
+        <button type="button" class="tab active" data-panel="panel-sponsors">赞助者管理</button>
+        <button type="button" class="tab" data-panel="panel-settings">显示设置</button>
+      </nav>
+    </header>
+
+    <main class="content">
+      <!-- Tab1 赞助者管理 -->
+      <section id="panel-sponsors" class="panel active">
+        <div class="section-head">
+          <h2>赞助者管理</h2>
+          <div class="head-actions">
+            <button type="button" class="btn btn-ghost" id="btn-refresh-list">刷新列表</button>
+            <button type="button" class="btn btn-ghost" id="btn-refresh-all">刷新全部昵称</button>
+            <button type="button" class="btn btn-primary" id="btn-add-sponsor">+ 添加赞助者</button>
+          </div>
+        </div>
+        <section class="card">
+          <div id="sponsor-list"></div>
+        </section>
+      </section>
+
+      <!-- Tab2 显示设置 -->
+      <section id="panel-settings" class="panel">
+        <div class="section-head">
+          <h2>显示设置</h2>
+        </div>
+        <section class="card">
+          <div class="form-grid">
+            <div class="form-item">
+              <label for="set-title">标题</label>
+              <input id="set-title" type="text" placeholder="赞助贡献榜" />
+            </div>
+            <div class="form-item">
+              <label for="set-subtitle">副标题</label>
+              <input id="set-subtitle" type="text" placeholder="感谢每一位支持者" />
+            </div>
+            <div class="form-item form-item-full">
+              <label>显示字段</label>
+              <div class="switch-row">
+                <label class="switch">
+                  <input type="checkbox" id="set-show-nickname" />
+                  <span class="slider"></span>
+                  <span class="switch-label">昵称</span>
+                </label>
+                <label class="switch">
+                  <input type="checkbox" id="set-show-qq" />
+                  <span class="slider"></span>
+                  <span class="switch-label">QQ 号</span>
+                </label>
+                <label class="switch">
+                  <input type="checkbox" id="set-show-amount" />
+                  <span class="slider"></span>
+                  <span class="switch-label">金额</span>
+                </label>
+                <label class="switch">
+                  <input type="checkbox" id="set-show-times" />
+                  <span class="slider"></span>
+                  <span class="switch-label">赞助次数</span>
+                </label>
+                <label class="switch">
+                  <input type="checkbox" id="set-show-bio" />
+                  <span class="slider"></span>
+                  <span class="switch-label">一句话介绍</span>
+                </label>
+                <label class="switch">
+                  <input type="checkbox" id="set-mask-qq" />
+                  <span class="slider"></span>
+                  <span class="switch-label">QQ 打码</span>
+                </label>
+              </div>
+            </div>
+            <div class="form-item">
+              <label for="set-sort">排序规则</label>
+              <select id="set-sort">
+                <option value="amount_desc">金额降序</option>
+                <option value="time_desc">时间倒序</option>
+                <option value="amount_asc">金额升序</option>
+              </select>
+            </div>
+            <div class="form-item">
+              <label for="set-limit">每榜条数</label>
+              <input id="set-limit" type="number" min="1" max="100" step="1" />
+            </div>
+            <div class="form-item">
+              <label for="set-color">主题色</label>
+              <input id="set-color" type="color" />
+            </div>
+            <div class="form-item">
+              <label for="set-theme-mode">主题模式</label>
+              <select id="set-theme-mode">
+                <option value="auto">跟随时间（自动切换）</option>
+                <option value="light">固定浅色</option>
+                <option value="dark">固定暗色</option>
+              </select>
+            </div>
+            <div class="form-item">
+              <label for="set-dark-start">暗系开始时间</label>
+              <input id="set-dark-start" type="time" step="60" />
+            </div>
+            <div class="form-item">
+              <label for="set-light-start">亮系开始时间</label>
+              <input id="set-light-start" type="time" step="60" />
+            </div>
+          </div>
+          <div class="form-actions">
+            <button type="button" class="btn btn-primary" id="btn-save-settings">保存</button>
+            <button type="button" class="btn btn-ghost" id="btn-preview">预览效果图</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="section-head">
+            <h2>实时预览</h2>
+          </div>
+          <div class="preview-box" id="preview-box">
+            <div class="empty-state">点击「预览效果图」，用当前已保存的配置渲染真实数据。</div>
+          </div>
+        </section>
+      </section>
+    </main>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>赞助贡献榜</title>
+<style>
+:root {
+  --brand: {{ theme_color|e }};
+  --bg: #f6f8fa;
+  --card: #ffffff;
+  --border: #d8dee4;
+  --text: #1f2328;
+  --text-sub: #656d76;
+  --muted: #eaeef2;
+  /* 背景氛围：主色晕染 + 细点阵纹理 */
+  --headwash: {{ theme_color|e }}22;
+  --dot: #1f2328;
+  --dot-opacity: 0.05;
+}
+/* 暗系主题：与浅色变量一一对应（data-theme 由渲染器按时间注入） */
+[data-theme="dark"] {
+  --bg: #0e1319;
+  --card: #171e26;
+  --border: #2a343f;
+  --text: #e6edf3;
+  --text-sub: #8b98a5;
+  --muted: #232d37;
+  --headwash: {{ theme_color|e }}3d;
+  --dot: #e6edf3;
+  --dot-opacity: 0.07;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { background: var(--bg); }
+body {
+  width: 1280px;
+  /* T2I 渲染器最小画布 16:9（800×450）：页面自身尺寸不得小于该值，
+     否则渲染器会在画布周围补白边（官方端点无解决方案）。
+     本模板按 1280×720 设计，内容不足时由 min-height 撑满画布。 */
+  min-height: 720px;
+  padding: 40px 36px 48px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  /* 灵动背景：细点阵纹理 + 三处主色晕染光斑（右上/左下/中部） */
+  background-image:
+    radial-gradient(var(--dot) 1.5px, transparent 1.5px),
+    radial-gradient(1100px 520px at 88% -8%, var(--headwash), transparent 62%),
+    radial-gradient(920px 440px at 3% 108%, var(--headwash), transparent 55%),
+    radial-gradient(640px 320px at 48% 46%, var(--headwash), transparent 72%);
+  background-size: 26px 26px, auto, auto, auto;
+}
+/* 卡片主容器：让背景氛围从四周透出 */
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 24px;
+  overflow: hidden;
+  box-shadow: 0 6px 20px rgba(31, 35, 40, 0.07);
+}
+/* ---- 标题区 ---- */
+.header {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 34px 36px 28px;
+  border-bottom: 1px solid var(--border);
+}
+.header-bar {
+  flex: none;
+  width: 10px;
+  align-self: stretch;
+  border-radius: 5px;
+  background: var(--brand);
+}
+.header-text { flex: 1; min-width: 0; }
+.title {
+  font-size: 40px;
+  font-weight: 800;
+  letter-spacing: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.subtitle {
+  font-size: 20px;
+  color: var(--text-sub);
+  margin-top: 8px;
+}
+.header-chip {
+  flex: none;
+  font-size: 18px;
+  color: var(--text-sub);
+  background: var(--muted);
+  border-radius: 999px;
+  padding: 8px 18px;
+  white-space: nowrap;
+}
+/* ---- 榜单行 ---- */
+.row {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 20px 36px;
+  border-bottom: 1px solid var(--border);
+}
+.row:last-child { border-bottom: none; }
+.rank {
+  flex: none;
+  width: 64px;
+  height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--muted);
+  color: var(--text-sub);
+  font-size: 24px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.rank.top { background: var(--brand); color: #ffffff; }
+.avatar-box {
+  position: relative;
+  flex: none;
+  width: 88px;
+  height: 88px;
+}
+.avatar, .avatar-fallback {
+  position: absolute;
+  inset: 0;
+  width: 88px;
+  height: 88px;
+  border-radius: 50%;
+}
+.avatar {
+  object-fit: cover;
+  background: var(--muted);
+}
+.avatar-fallback {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: var(--muted);
+  color: var(--brand);
+  font-size: 34px;
+  font-weight: 700;
+}
+.info { flex: 1; min-width: 0; }
+.nickname {
+  font-size: 26px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bio {
+  font-size: 24px;
+  color: var(--text-sub);
+  margin-top: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 720px;
+}
+.qq {
+  font-size: 20px;
+  color: var(--text-sub);
+  margin-top: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.amount {
+  flex: none;
+  text-align: right;
+  font-size: 30px;
+  font-weight: 800;
+  color: var(--brand);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.times {
+  flex: none;
+  font-size: 18px;
+  color: var(--text-sub);
+  white-space: nowrap;
+}
+/* ---- 空列表占位卡 ---- */
+.empty-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 520px;
+  padding: 110px 36px;
+}
+.empty-icon { font-size: 72px; }
+.empty-title { font-size: 30px; font-weight: 700; margin-top: 24px; }
+.empty-sub { font-size: 20px; color: var(--text-sub); margin-top: 12px; }
+</style>
+</head>
+<body data-theme="{{ theme|e }}">
+{% set show_amount_eff = show_amount or (not show_nickname and not show_qq) %}
+<div class="card">
+  <div class="header">
+    <div class="header-bar"></div>
+    <div class="header-text">
+      <div class="title">{{ title|e }}</div>
+      <div class="subtitle">{{ subtitle|e }}</div>
+    </div>
+    {% if items %}<div class="header-chip">共 {{ items|length }} 位赞助者</div>{% endif %}
+  </div>
+  {% if items %}
+    {% for item in items %}
+    <div class="row">
+      <div class="rank{% if item.rank <= 3 %} top{% endif %}">{{ item.rank }}</div>
+      <div class="avatar-box">
+        <img class="avatar" src="{{ item.avatar_url|e }}" alt="" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';">
+        <div class="avatar-fallback">{{ (item.nickname or 'Q')[:1] }}</div>
+      </div>
+      <div class="info">
+        {% if show_nickname %}
+        <div class="nickname">{{ item.nickname|e if item.nickname else item.qq_display|e }}</div>
+        {% endif %}
+        {% if show_bio and item.bio %}
+        <div class="bio">{{ item.bio|e }}</div>
+        {% endif %}
+        {% if show_qq %}
+        <div class="qq">{{ item.qq_display|e }}</div>
+        {% endif %}
+      </div>
+      {% if show_amount_eff %}<div class="amount">{{ item.amount|e }}</div>{% endif %}
+      {% if show_times and item.times > 0 %}<div class="times">×{{ item.times }} 笔</div>{% endif %}
+    </div>
+    {% endfor %}
+  {% else %}
+  <div class="empty-card">
+    <div class="empty-icon">🎉</div>
+    <div class="empty-title">暂无赞助记录</div>
+    <div class="empty-sub">期待第一位支持者</div>
+  </div>
+  {% endif %}
+</div>
+</body>
+</html>

@@ -205,3 +205,13 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# 开发过程文件（不提交 git）
+开发/
+
+# 工作区工具生成物
+CLAUDE.md
+.reasonix/
+
+# 插件运行时产物（cmd_config.json、T2I 模板缓存、临时文件）
+data/
