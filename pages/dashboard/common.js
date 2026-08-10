@@ -67,9 +67,6 @@ export function confirmDialog(message, { danger = false, title = "确认操作" 
 
     cancelBtn.addEventListener("click", () => close(false));
     okBtn.addEventListener("click", () => close(true));
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) close(false);
-    });
   });
 }
 
@@ -115,9 +112,6 @@ export function promptDialog(message, defaultValue = "", { title = "输入" } = 
     okBtn.addEventListener("click", () => {
       const value = input.value.trim();
       close(value === "" ? null : value);
-    });
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) close(null);
     });
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter") okBtn.click();

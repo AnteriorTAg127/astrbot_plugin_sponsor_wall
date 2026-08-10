@@ -296,9 +296,6 @@ function editRecord(rec) {
 
   const close = () => overlay.remove();
   cancelBtn.addEventListener("click", close);
-  overlay.addEventListener("click", (e) => {
-    if (e.target === overlay) close();
-  });
   amtInput.focus();
 
   submitBtn.addEventListener("click", async () => {
@@ -427,9 +424,6 @@ function openSponsorForm(prefillQq) {
 
   const close = () => overlay.remove();
   cancelBtn.addEventListener("click", close);
-  overlay.addEventListener("click", (e) => {
-    if (e.target === overlay) close();
-  });
   qqInput.focus();
 
   submitBtn.addEventListener("click", async () => {
