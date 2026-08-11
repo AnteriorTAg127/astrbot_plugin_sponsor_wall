@@ -44,4 +44,4 @@ git clone https://github.com/AnteriorTAg127/astrbot_plugin_sponsor_wall
 
 ## License
 
-MIT
+AGPL-3.0
