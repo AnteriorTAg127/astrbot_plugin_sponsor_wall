@@ -8,7 +8,7 @@
  */
 
 /** AstrBot 注入的页面 bridge（无需手动引入 SDK） */
-export const bridge = window.AstrBotPluginPage;
+export const bridge = window.AstrBotPluginView;
 
 /**
  * 创建元素；text 通过 textContent 设置（若传入）。
