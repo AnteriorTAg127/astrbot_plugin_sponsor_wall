@@ -32,6 +32,14 @@ _RECORD_COLUMNS = (
     "next_retry_at",
 )
 
+# nickname_status values that are terminal for the retry queue:
+# - success: auto-fetched (still refreshable by explicit user requests)
+# - manual: user-set nickname (never overwritten by background fetches)
+# - manual_empty: user explicitly cleared nickname (never overwritten)
+_TERMINAL_NICKNAME_STATUSES = frozenset({"success", "manual", "manual_empty"})
+# Statuses managed by the user; background fetches must not overwrite them
+_MANUAL_NICKNAME_STATUSES = frozenset({"manual", "manual_empty"})
+
 # update_sponsor 允许更新的白名单字段（白名单外的键被忽略）
 _UPDATE_WHITELIST = frozenset(
     {
@@ -362,22 +370,23 @@ class SponsorDB:
     async def get_pending_nicknames(self, now_ts: float) -> list[dict]:
         """查询待拉取昵称的 QQ（按 qq 去重，避免同 QQ 多笔重复拉取）。
 
-        条件：存在 nickname_status 不在终态集合（success / manual_empty）
+        条件：存在 nickname_status 不在终态集合（success / manual / manual_empty）
         且 next_retry_at <= now_ts 的记录；按 next_retry_at 升序返回
         [{"qq", "retry_count", "next_retry_at"}]。
         """
         rows: list[dict] = []
+        placeholders = ", ".join("?" for _ in _TERMINAL_NICKNAME_STATUSES)
         sql = (
             "SELECT qq, MAX(retry_count) AS retry_count,"
             " MIN(next_retry_at) AS next_retry_at FROM sponsors"
-            " WHERE COALESCE(nickname_status, '') NOT IN ('success', 'manual_empty')"
+            f" WHERE COALESCE(nickname_status, '') NOT IN ({placeholders})"
             " AND next_retry_at <= ?"
             " GROUP BY qq ORDER BY next_retry_at ASC"
         )
         try:
             if self._conn is None:
                 return rows
-            cur = await self._conn.execute(sql, (now_ts,))
+            cur = await self._conn.execute(sql, (*_TERMINAL_NICKNAME_STATUSES, now_ts))
             fetched = await cur.fetchall()
             await cur.close()
             for qq, retry_count, next_retry_at in fetched:

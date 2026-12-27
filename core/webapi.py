@@ -343,14 +343,15 @@ class SponsorWebAPI:
         if target is None:
             return error_response("记录不存在")
         fields: dict = {}
-        explicit_nickname = "nickname" in payload
+        explicit_nickname = "nickname" in payload and payload["nickname"] is not None
         nickname = payload.get("nickname")
-        if nickname is not None:
+        if explicit_nickname:
             if not isinstance(nickname, str):
                 return error_response("nickname 必须为字符串")
-            if nickname.strip():
+            nickname = nickname.strip()
+            if nickname:
                 fields["nickname"] = nickname
-                fields["nickname_status"] = "success"
+                fields["nickname_status"] = "manual"
             else:
                 # 显式清空：同时阻止后台异步拉取写回旧昵称
                 fields["nickname"] = ""
@@ -385,7 +386,7 @@ class SponsorWebAPI:
         # 昵称与简介均按人级别持久化，互不覆盖；同一请求可同时更新两个字段。
         if explicit_nickname:
             await self.db.set_nickname(
-                target["qq"], nickname or "", fields["nickname_status"]
+                target["qq"], nickname, fields["nickname_status"]
             )
         if bio is not None:
             await self.db.set_bio(target["qq"], bio)

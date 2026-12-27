@@ -18,7 +18,7 @@ from pathlib import Path
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star
-from astrbot.api.util import get_astrbot_plugin_data_path
+from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 
 # 注意：插件以 data.plugins.<插件目录>.main 包方式导入，必须使用相对导入
 # （顶层 `from core.xxx import ...` 会因插件目录不在 sys.path 而加载失败）
@@ -109,7 +109,7 @@ class SponsorWallPlugin(Star):
     async def initialize(self) -> None:
         """初始化各模块并启动；失败只记日志，不让插件加载崩溃。"""
         try:
-            db_dir = Path(get_astrbot_plugin_data_path()) / _PLUGIN_NAME
+            db_dir = Path(get_astrbot_data_path()) / "plugin_data" / _PLUGIN_NAME
             db_dir.mkdir(parents=True, exist_ok=True)
             self.db = SponsorDB(str(db_dir / "sponsors.db"))
             await self.db.init()

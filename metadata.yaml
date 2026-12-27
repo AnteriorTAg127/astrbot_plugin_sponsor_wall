@@ -7,7 +7,7 @@ repo: https://github.com/AnteriorTAg127/astrbot_plugin_sponsor_wall
 display_name: 赞助贡献榜
 support_platforms:
   - aiocqhttp
-astrbot_version: ">=4.30"
+astrbot_version: ">=4.29,<5"
 views:
   - name: dashboard
     target: plugin_page

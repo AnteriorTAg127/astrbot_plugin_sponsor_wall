@@ -334,7 +334,7 @@ async function editBio(item) {
       showToast("该赞助者暂无记录，无法更新", "error");
       return;
     }
-    await bridge.apiPost("sponsor/update", { id: first.id, bio: value });
+    await bridge.apiPost("sponsor/update", { id: first.id, bio: value ?? "" });
     showToast(value ? "介绍已更新" : "介绍已清除", "success");
     loadList();
   } catch (err) {
@@ -345,7 +345,7 @@ async function editBio(item) {
 /** 编辑昵称：promptDialog 输入 → sponsor/update（按记录 id 更新，昵称作用于该 QQ 全部记录） */
 async function editNickname(item) {
   const value = await promptDialog(
-    "请输入该赞助者的昵称（留空并确定可清除昵称）：",
+    "请输入该赞助者的昵称（留空并确定可清除昵称，恢复自动拉取请点「刷新昵称」）：",
     item.nickname || "",
     { title: "编辑昵称" }
   );
@@ -358,8 +358,11 @@ async function editNickname(item) {
       showToast("该赞助者暂无记录，无法更新", "error");
       return;
     }
-    await bridge.apiPost("sponsor/update", { id: first.id, nickname: value });
-    showToast("昵称已更新", "success");
+    await bridge.apiPost("sponsor/update", {
+      id: first.id,
+      nickname: value === "" ? "" : value,
+    });
+    showToast(value ? "昵称已更新" : "昵称已清除", "success");
     loadList();
   } catch (err) {
     showToast(`更新失败：${err.message}`, "error");

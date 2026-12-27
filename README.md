@@ -19,7 +19,7 @@
 git clone https://github.com/AnteriorTAg127/astrbot_plugin_sponsor_wall
 ```
 
-依赖：`aiosqlite>=0.21.0`（AstrBot 安装插件时自动安装）。
+依赖：`aiosqlite>=0.21.0`（AstrBot 安装插件时自动安装）；要求 AstrBot >= 4.29。
 
 ## 指令
 

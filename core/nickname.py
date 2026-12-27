@@ -10,12 +10,15 @@
 - get_records(qq) -> list[dict]（含 retry_count）
 - set_nickname(qq, nickname, status)
 - mark_retry(qq, next_retry_at, retry_count)
+- _MANUAL_NICKNAME_STATUSES: user-managed statuses that must not be overwritten
 """
 
 import asyncio
 import time
 
 from astrbot.api import logger
+
+from .db import _MANUAL_NICKNAME_STATUSES
 
 # 轮询周期（秒）
 _POLL_INTERVAL = 30
@@ -27,8 +30,6 @@ _DEFAULT_MAX_INTERVAL = 86400
 _TARGET_PLATFORM = "aiocqhttp"
 # 单次 get_stranger_info 调用超时（秒），防止慢响应长期占用后台任务
 _FETCH_TIMEOUT = 10.0
-# 视为用户手动管理昵称的状态（手动清空 / 手动设置），后台拉取不得覆盖
-_MANUAL_NICKNAME_STATUSES = frozenset({"success", "manual_empty"})
 
 
 class NicknameService:
