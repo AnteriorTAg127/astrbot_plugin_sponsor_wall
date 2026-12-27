@@ -27,6 +27,8 @@ from astrbot.api import logger
 from astrbot.api.star import Context
 from astrbot.api.web import error_response, json_response, request
 
+from .renderer.t2i_render import normalize_hex_color
+
 if TYPE_CHECKING:  # 仅类型检查使用，运行时按契约鸭子调用
     from .db import SponsorDB
     from .nickname import NicknameService
@@ -68,8 +70,9 @@ _BOOL_KEYS = frozenset(
 )
 # 合法排序规则
 _VALID_SORT_RULES = frozenset({"amount_desc", "time_desc", "amount_asc"})
-# 主题色：#RGB / #RRGGBB（3-6 位十六进制）
-_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,6}$")
+# 标题/副标题最大长度（避免超长文本撑破渲染布局）
+_MAX_TITLE_LEN = 60
+_MAX_SUBTITLE_LEN = 120
 # 主题时间点：HH:MM（24 小时制）
 _HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 # 合法主题模式
@@ -219,6 +222,9 @@ class SponsorWebAPI:
             elif key in {"title", "subtitle"}:
                 if not isinstance(value, str):
                     return error_response(f"字段 {key} 必须为字符串")
+                max_len = _MAX_TITLE_LEN if key == "title" else _MAX_SUBTITLE_LEN
+                if len(value) > max_len:
+                    return error_response(f"字段 {key} 长度不能超过 {max_len} 个字符")
                 validated[key] = value
             elif key == "sort_rule":
                 if value not in _VALID_SORT_RULES:
@@ -237,11 +243,11 @@ class SponsorWebAPI:
                     return error_response("default_limit 必须在 1-100 之间")
                 validated[key] = limit
             elif key == "theme_color":
-                if not isinstance(value, str):
-                    return error_response("theme_color 必须为十六进制颜色字符串")
-                color = value.strip()
-                if not _HEX_COLOR_RE.fullmatch(color):
-                    return error_response("theme_color 必须匹配 #RGB 或 #RRGGBB 格式")
+                color = normalize_hex_color(value)
+                if color is None:
+                    return error_response(
+                        "theme_color 必须为 #RGB / #RGBA / #RRGGBB / #RRGGBBAA 格式"
+                    )
                 validated[key] = color
             elif key == "nickname_retry_max_interval":
                 if isinstance(value, bool):
@@ -337,17 +343,18 @@ class SponsorWebAPI:
         if target is None:
             return error_response("记录不存在")
         fields: dict = {}
+        explicit_nickname = "nickname" in payload
         nickname = payload.get("nickname")
         if nickname is not None:
             if not isinstance(nickname, str):
                 return error_response("nickname 必须为字符串")
             if nickname.strip():
-                # 非空：更新该条昵称并置 success，随后同步该 QQ 全部记录（停止重试）
                 fields["nickname"] = nickname
                 fields["nickname_status"] = "success"
             else:
-                # 空串：仅清除该条昵称缓存
+                # 显式清空：同时阻止后台异步拉取写回旧昵称
                 fields["nickname"] = ""
+                fields["nickname_status"] = "manual_empty"
         if "amount" in payload:
             amount = self._parse_amount(payload["amount"])
             if amount is None:
@@ -375,15 +382,15 @@ class SponsorWebAPI:
             fields["bio"] = bio
         if fields:
             await self.db.update_sponsor(record_id, **fields)
-        if nickname is not None and nickname.strip():
-            # 先更新该条（含 nickname_status=success），再同步该 QQ 全部记录
-            await self.db.set_nickname(target["qq"], nickname, "success")
-        elif bio is not None:
-            # 简介按人级别设置：同步该 QQ 全部记录（与昵称语义一致）
+        # 昵称与简介均按人级别持久化，互不覆盖；同一请求可同时更新两个字段。
+        if explicit_nickname:
+            await self.db.set_nickname(
+                target["qq"], nickname or "", fields["nickname_status"]
+            )
+        if bio is not None:
             await self.db.set_bio(target["qq"], bio)
-        elif fields:
-            # 非昵称修改（金额/时间/备注）：增量更新该 QQ 昵称（异步拉取，不阻塞响应）。
-            # 手动改名时跳过，避免拉取结果覆盖手动昵称。
+        if not explicit_nickname and bio is None and fields:
+            # 仅修改金额/时间/备注：增量更新该 QQ 昵称（异步拉取，不阻塞响应）。
             try:
                 await self.nickname_service.request_fetch(target["qq"])
             except Exception as e:  # noqa: BLE001

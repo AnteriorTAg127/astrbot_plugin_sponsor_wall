@@ -42,8 +42,28 @@ _HTML_TIMEOUT_JPEG = 60.0
 _PNG_MAGIC = b"\x89PNG"
 _JPEG_MAGIC = b"\xff\xd8"
 
-# 主题色仅允许 hex（#RGB / #RRGGBB），防 CSS 注入
-_HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+# 主题色允许 #RGB / #RGBA / #RRGGBB / #RRGGBBAA，统一规范化为 #RRGGBB 供 CSS 使用
+_HEX_COLOR_RE = re.compile(
+    r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$"
+)
+
+
+def normalize_hex_color(value: Any) -> str | None:
+    """Normalize a hex color string to ``#RRGGBB``; return None if invalid.
+
+    Accepts #RGB, #RGBA, #RRGGBB and #RRGGBBAA. Alpha channels are ignored
+    because the report template appends its own opacity suffix to the color.
+    """
+    if not isinstance(value, str):
+        return None
+    match = _HEX_COLOR_RE.fullmatch(value.strip())
+    if not match:
+        return None
+    digits = match.group(1)
+    if len(digits) in (3, 4):
+        return "#" + "".join(ch * 2 for ch in digits[:3]).upper()
+    return "#" + digits[:6].upper()
+
 
 _TIME_FMT = "%Y-%m-%d %H:%M:%S"
 
@@ -197,8 +217,8 @@ class SponsorWallRenderer:
         show_bio = _to_bool(config.get("show_bio"), True)
         mask_qq = _to_bool(config.get("mask_qq"), True)
 
-        theme_color = str(config.get("theme_color") or _DEFAULT_THEME_COLOR)
-        if not _HEX_COLOR_RE.match(theme_color):
+        theme_color = normalize_hex_color(config.get("theme_color"))
+        if theme_color is None:
             theme_color = _DEFAULT_THEME_COLOR
 
         sort = sort_rule or str(config.get("sort_rule") or "amount_desc")
@@ -293,7 +313,7 @@ class SponsorWallRenderer:
             )
             if isinstance(path, str) and path:
                 return path
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.warning(
                 f"[SponsorWallRenderer] html_render 超时（{timeout}s），"
                 f"type={options.get('type')}"

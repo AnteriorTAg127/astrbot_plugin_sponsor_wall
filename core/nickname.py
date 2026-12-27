@@ -25,6 +25,10 @@ _BASE_INTERVAL = 60
 _DEFAULT_MAX_INTERVAL = 86400
 # 目标平台名
 _TARGET_PLATFORM = "aiocqhttp"
+# 单次 get_stranger_info 调用超时（秒），防止慢响应长期占用后台任务
+_FETCH_TIMEOUT = 10.0
+# 视为用户手动管理昵称的状态（手动清空 / 手动设置），后台拉取不得覆盖
+_MANUAL_NICKNAME_STATUSES = frozenset({"success", "manual_empty"})
 
 
 class NicknameService:
@@ -67,9 +71,12 @@ class NicknameService:
 
     async def request_fetch(self, qq: str) -> None:
         """立即异步拉取一次昵称；失败按退避排入重试队列，不阻塞调用方。"""
-        task = asyncio.create_task(
-            self._request_fetch_task(qq), name=f"sponsor-wall-nickname-fetch-{qq}"
-        )
+        # 去重：同一 QQ 已有未完成的拉取任务时不重复创建
+        task_name = f"sponsor-wall-nickname-fetch-{qq}"
+        for existing in self._fetch_tasks:
+            if existing.get_name() == task_name and not existing.done():
+                return
+        task = asyncio.create_task(self._request_fetch_task(qq), name=task_name)
         self._fetch_tasks.add(task)
         task.add_done_callback(self._fetch_tasks.discard)
 
@@ -113,7 +120,7 @@ class NicknameService:
             # 可中断的等待：stop() 置位事件后立即退出循环
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=_POLL_INTERVAL)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 pass
 
     async def _poll_once(self) -> None:
@@ -137,11 +144,22 @@ class NicknameService:
                 # 无目标平台实例：本轮跳过，下一轮轮询再试（不推进退避）
                 logger.warning("未找到 aiocqhttp 平台实例，昵称拉取本轮跳过")
                 return
-            info = await bot.api.call_action("get_stranger_info", user_id=int(qq))
+            info = await asyncio.wait_for(
+                bot.api.call_action("get_stranger_info", user_id=int(qq)),
+                timeout=_FETCH_TIMEOUT,
+            )
             nickname = (info or {}).get("nickname")
             if not nickname:
                 logger.warning(f"get_stranger_info 未返回昵称: qq={qq}")
                 await self._schedule_retry(qq, retry_count)
+                return
+            records = await self.db.get_records(qq)
+            if records and all(
+                str(r.get("nickname_status") or "pending") in _MANUAL_NICKNAME_STATUSES
+                for r in records
+            ):
+                # 用户已手动设置或显式清空昵称，后台拉取不得覆盖
+                logger.info(f"昵称由用户手动管理，跳过后台覆盖: qq={qq}")
                 return
             await self.db.set_nickname(qq, str(nickname), "success")
             logger.info(f"昵称拉取成功: {qq} -> {nickname}")

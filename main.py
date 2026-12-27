@@ -113,9 +113,9 @@ class SponsorWallPlugin(Star):
             db_dir.mkdir(parents=True, exist_ok=True)
             self.db = SponsorDB(str(db_dir / "sponsors.db"))
             await self.db.init()
-            # db.init() 内部吞掉异常，这里显式探测连接是否就绪：
+            # db.init() 内部吞掉异常，这里显式做查询级探测：
             # 未就绪时后续 /贡献排行 直接提示初始化失败而非静默空榜。
-            self._db_ready = getattr(self.db, "_conn", None) is not None
+            self._db_ready = await self.db.is_ready()
 
             self.nickname_service = NicknameService(self.context, self.db)
             await self.nickname_service.start()

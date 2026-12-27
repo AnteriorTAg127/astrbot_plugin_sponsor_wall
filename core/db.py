@@ -10,6 +10,7 @@
 import asyncio
 import json
 import os
+import sqlite3
 import uuid
 from typing import Any
 
@@ -68,6 +69,13 @@ class SponsorDB:
             if self._conn is None:
                 self._conn = await aiosqlite.connect(self._db_path)
             async with self._lock:
+                # Open alone does not validate the file; a corrupted DB yields a
+                # live Connection object. Probe it before trusting _conn.
+                cur = await self._conn.execute("PRAGMA quick_check")
+                check = await cur.fetchone()
+                await cur.close()
+                if check != ("ok",):
+                    raise sqlite3.DatabaseError(f"quick_check failed: {check}")
                 await self._conn.execute(
                     "CREATE TABLE IF NOT EXISTS config ("
                     "key TEXT PRIMARY KEY, value TEXT)"
@@ -99,6 +107,7 @@ class SponsorDB:
                 await self._conn.commit()
         except Exception as e:
             logger.error(f"[sponsor_wall] db.init 失败: {e}", exc_info=True)
+            await self.close()
 
     async def close(self) -> None:
         """关闭数据库连接（幂等）。"""
@@ -108,6 +117,19 @@ class SponsorDB:
                 self._conn = None
         except Exception as e:
             logger.error(f"[sponsor_wall] db.close 失败: {e}", exc_info=True)
+
+    async def is_ready(self) -> bool:
+        """Return True only when the connection is open and passes quick_check."""
+        if self._conn is None:
+            return False
+        try:
+            cur = await self._conn.execute("PRAGMA quick_check")
+            check = await cur.fetchone()
+            await cur.close()
+            return check == ("ok",)
+        except Exception as e:
+            logger.error(f"[sponsor_wall] db.is_ready 失败: {e}", exc_info=True)
+            return False
 
     # ---------- 内部工具 ----------
 
@@ -340,14 +362,16 @@ class SponsorDB:
     async def get_pending_nicknames(self, now_ts: float) -> list[dict]:
         """查询待拉取昵称的 QQ（按 qq 去重，避免同 QQ 多笔重复拉取）。
 
-        条件：存在 nickname_status != 'success' 且 next_retry_at <= now_ts 的记录；
-        按 next_retry_at 升序返回 [{"qq", "retry_count", "next_retry_at"}]。
+        条件：存在 nickname_status 不在终态集合（success / manual_empty）
+        且 next_retry_at <= now_ts 的记录；按 next_retry_at 升序返回
+        [{"qq", "retry_count", "next_retry_at"}]。
         """
         rows: list[dict] = []
         sql = (
             "SELECT qq, MAX(retry_count) AS retry_count,"
             " MIN(next_retry_at) AS next_retry_at FROM sponsors"
-            " WHERE COALESCE(nickname_status, '') != 'success' AND next_retry_at <= ?"
+            " WHERE COALESCE(nickname_status, '') NOT IN ('success', 'manual_empty')"
+            " AND next_retry_at <= ?"
             " GROUP BY qq ORDER BY next_retry_at ASC"
         )
         try:

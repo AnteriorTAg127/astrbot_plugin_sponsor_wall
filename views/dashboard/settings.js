@@ -6,7 +6,8 @@
  * - 「预览」：apiPost "sponsor/preview" → data.image（base64 data URL）显示到 <img>。
  *
  * 配置键：title / subtitle / show_nickname / show_qq / show_amount / show_times /
- *         mask_qq / sort_rule / default_limit / theme_color
+ *         show_bio / mask_qq / sort_rule / default_limit / theme_color /
+ *         theme_mode / dark_start / light_start
  */
 import { bridge, el, showToast } from "./common.js";
 
@@ -22,7 +23,7 @@ const DEFAULTS = {
   mask_qq: true,
   sort_rule: "amount_desc",
   default_limit: 20,
-  theme_color: "#2f6bff",
+  theme_color: "#3B82F6",
   theme_mode: "auto",
   dark_start: "22:00",
   light_start: "08:00",
