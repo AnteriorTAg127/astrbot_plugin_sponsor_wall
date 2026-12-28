@@ -10,6 +10,7 @@
 import asyncio
 import json
 import os
+import sqlite3
 import uuid
 from typing import Any
 
@@ -30,6 +31,15 @@ _RECORD_COLUMNS = (
     "retry_count",
     "next_retry_at",
 )
+
+# nickname_status values that are terminal for the retry queue:
+# - success: auto-fetched (still refreshable by explicit user requests)
+# - manual: user-set nickname (never overwritten by background fetches)
+# - manual_empty: user explicitly cleared the nickname, keeping auto-fetch disabled
+# - pending: reset when the user restores automatic nickname fetching
+_TERMINAL_NICKNAME_STATUSES = frozenset({"success", "manual", "manual_empty"})
+# Statuses managed by the user; background fetches must not overwrite them
+_MANUAL_NICKNAME_STATUSES = frozenset({"manual", "manual_empty"})
 
 # update_sponsor 允许更新的白名单字段（白名单外的键被忽略）
 _UPDATE_WHITELIST = frozenset(
@@ -68,6 +78,13 @@ class SponsorDB:
             if self._conn is None:
                 self._conn = await aiosqlite.connect(self._db_path)
             async with self._lock:
+                # Open alone does not validate the file; a corrupted DB yields a
+                # live Connection object. Probe it before trusting _conn.
+                cur = await self._conn.execute("PRAGMA quick_check")
+                check = await cur.fetchone()
+                await cur.close()
+                if check != ("ok",):
+                    raise sqlite3.DatabaseError(f"quick_check failed: {check}")
                 await self._conn.execute(
                     "CREATE TABLE IF NOT EXISTS config ("
                     "key TEXT PRIMARY KEY, value TEXT)"
@@ -99,6 +116,7 @@ class SponsorDB:
                 await self._conn.commit()
         except Exception as e:
             logger.error(f"[sponsor_wall] db.init 失败: {e}", exc_info=True)
+            await self.close()
 
     async def close(self) -> None:
         """关闭数据库连接（幂等）。"""
@@ -109,6 +127,19 @@ class SponsorDB:
         except Exception as e:
             logger.error(f"[sponsor_wall] db.close 失败: {e}", exc_info=True)
 
+    async def is_ready(self) -> bool:
+        """Return True only when the connection is open and passes quick_check."""
+        if self._conn is None:
+            return False
+        try:
+            cur = await self._conn.execute("PRAGMA quick_check")
+            check = await cur.fetchone()
+            await cur.close()
+            return check == ("ok",)
+        except Exception as e:
+            logger.error(f"[sponsor_wall] db.is_ready 失败: {e}", exc_info=True)
+            return False
+
     # ---------- 内部工具 ----------
 
     async def _write(self, statements: list[tuple[str, tuple]]) -> None:
@@ -118,6 +149,8 @@ class SponsorDB:
             statements: [(sql, params), ...]，同一事务内执行。
         """
         async with self._lock:
+            if self._conn is None:
+                raise RuntimeError("database is not initialized or already closed")
             try:
                 for sql, params in statements:
                     await self._conn.execute(sql, params)
@@ -208,17 +241,89 @@ class SponsorDB:
     async def add_sponsor(
         self, qq: str, amount: float, time: str, remark: str = ""
     ) -> str:
-        """新增一笔赞助记录，返回新记录 id（uuid4）；失败时返回空串。"""
+        """新增一笔赞助记录，返回新记录 id（uuid4）；失败时返回空串。
+
+        若该 QQ 已有任一手动管理（manual / manual_empty）记录，新记录直接继承该
+        手动状态（manual 时同时继承当前昵称），避免 30s 轮询或重试队列覆盖已有
+        手动昵称。旧库中的历史手动昵称若已写成 success，无法从数据库区分，
+        详见 README 的已知限制。
+        """
         record_id = str(uuid.uuid4())
-        sql = "INSERT INTO sponsors(id, qq, amount, time, remark) VALUES(?, ?, ?, ?, ?)"
+        if self._conn is None:
+            logger.error("[sponsor_wall] db.add_sponsor 数据库未初始化或已关闭")
+            return ""
+        statuses: list[str] = []
         try:
-            await self._write([(sql, (record_id, qq, amount, time, remark))])
+            cur = await self._conn.execute(
+                "SELECT DISTINCT nickname_status FROM sponsors WHERE qq = ?", (qq,)
+            )
+            statuses = [str(row[0] or "pending") for row in await cur.fetchall()]
+            await cur.close()
+        except Exception as e:
+            logger.error(
+                f"[sponsor_wall] db.add_sponsor 读取 QQ {qq} 状态失败: {e}",
+                exc_info=True,
+            )
+            return ""
+        manual_status = next(
+            (s for s in statuses if s in _MANUAL_NICKNAME_STATUSES), None
+        )
+        nickname = None
+        if manual_status == "manual":
+            try:
+                cur = await self._conn.execute(
+                    "SELECT nickname FROM sponsors WHERE qq = ? AND nickname_status = 'manual' LIMIT 1",
+                    (qq,),
+                )
+                row = await cur.fetchone()
+                await cur.close()
+                nickname = row[0] if row else None
+            except Exception as e:
+                logger.error(
+                    f"[sponsor_wall] db.add_sponsor 读取 QQ {qq} 手动昵称失败: {e}",
+                    exc_info=True,
+                )
+                return ""
+        sql = (
+            "INSERT INTO sponsors(id, qq, amount, time, remark, nickname, nickname_status)"
+            " VALUES(?, ?, ?, ?, ?, ?, ?)"
+        )
+        params = (
+            record_id,
+            qq,
+            amount,
+            time,
+            remark,
+            nickname,
+            manual_status or "pending",
+        )
+        try:
+            await self._write([(sql, params)])
             return record_id
         except Exception as e:
             logger.error(
                 f"[sponsor_wall] db.add_sponsor(qq={qq}) 失败: {e}", exc_info=True
             )
             return ""
+
+    async def is_manual_nickname(self, qq: str) -> bool:
+        """Return True when any record for this QQ is user-managed."""
+        try:
+            if self._conn is None:
+                return False
+            cur = await self._conn.execute(
+                "SELECT 1 FROM sponsors WHERE qq = ? AND nickname_status IN (?, ?) LIMIT 1",
+                (qq, *_MANUAL_NICKNAME_STATUSES),
+            )
+            found = await cur.fetchone()
+            await cur.close()
+            return found is not None
+        except Exception as e:
+            logger.error(
+                f"[sponsor_wall] db.is_manual_nickname(qq={qq}) 失败: {e}",
+                exc_info=True,
+            )
+            return False
 
     async def update_sponsor(self, record_id: str, **fields: Any) -> None:
         """按白名单字段更新一条记录；白名单外的键被忽略。"""
@@ -340,20 +445,35 @@ class SponsorDB:
     async def get_pending_nicknames(self, now_ts: float) -> list[dict]:
         """查询待拉取昵称的 QQ（按 qq 去重，避免同 QQ 多笔重复拉取）。
 
-        条件：存在 nickname_status != 'success' 且 next_retry_at <= now_ts 的记录；
-        按 next_retry_at 升序返回 [{"qq", "retry_count", "next_retry_at"}]。
+        条件：该 QQ 无任何手动管理（manual / manual_empty）记录，存在 nickname_status
+        不在终态集合（success / manual / manual_empty）且 next_retry_at <= now_ts
+        的记录；按 next_retry_at 升序返回
+        [{"qq", "retry_count", "next_retry_at"}]。
         """
         rows: list[dict] = []
+        placeholders = ", ".join("?" for _ in _TERMINAL_NICKNAME_STATUSES)
+        manual_placeholders = ", ".join("?" for _ in _MANUAL_NICKNAME_STATUSES)
         sql = (
             "SELECT qq, MAX(retry_count) AS retry_count,"
             " MIN(next_retry_at) AS next_retry_at FROM sponsors"
-            " WHERE COALESCE(nickname_status, '') != 'success' AND next_retry_at <= ?"
+            f" WHERE COALESCE(nickname_status, '') NOT IN ({placeholders})"
+            " AND next_retry_at <= ?"
+            " AND NOT EXISTS ("
+            "   SELECT 1 FROM sponsors AS m"
+            "   WHERE m.qq = sponsors.qq"
+            f"     AND m.nickname_status IN ({manual_placeholders})"
+            " )"
             " GROUP BY qq ORDER BY next_retry_at ASC"
+        )
+        params = (
+            *_TERMINAL_NICKNAME_STATUSES,
+            now_ts,
+            *_MANUAL_NICKNAME_STATUSES,
         )
         try:
             if self._conn is None:
                 return rows
-            cur = await self._conn.execute(sql, (now_ts,))
+            cur = await self._conn.execute(sql, params)
             fetched = await cur.fetchall()
             await cur.close()
             for qq, retry_count, next_retry_at in fetched:

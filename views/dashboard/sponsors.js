@@ -34,14 +34,19 @@ export function init() {
   loadList();
 }
 
-/** 刷新全部昵称：后端逐个异步拉取，立即返回触发数量 */
+/** 刷新全部昵称：后端逐个拉取，仅对成功拉到的 QQ 清除手动状态 */
 async function refreshAllNicknames() {
+  const ok = await confirmDialog(
+    "刷新全部昵称会覆盖用户手动设置或清空的昵称，并重新拉取所有赞助者的昵称。确定继续吗？",
+    { danger: true, title: "确认刷新全部昵称" }
+  );
+  if (!ok) return;
   const btn = document.getElementById("btn-refresh-all");
   btn.disabled = true;
   try {
     const data = await bridge.apiPost("sponsor/refresh_all", {});
     const count = data?.count ?? 0;
-    showToast(`已触发 ${count} 位赞助者的昵称刷新，稍后自动更新`, "success");
+    showToast(`已刷新 ${count} 位赞助者的昵称`, "success");
     loadList();
   } catch (err) {
     showToast(`刷新失败：${err.message}`, "error");
@@ -54,7 +59,7 @@ async function refreshAllNicknames() {
 async function refreshNickname(item) {
   try {
     await bridge.apiPost("sponsor/refresh", { qq: item.qq });
-    showToast(`已触发 QQ ${item.qq} 的昵称刷新`, "success");
+    showToast(`已刷新 QQ ${item.qq} 的昵称`, "success");
     loadList();
   } catch (err) {
     showToast(`刷新失败：${err.message}`, "error");
@@ -334,7 +339,7 @@ async function editBio(item) {
       showToast("该赞助者暂无记录，无法更新", "error");
       return;
     }
-    await bridge.apiPost("sponsor/update", { id: first.id, bio: value });
+    await bridge.apiPost("sponsor/update", { id: first.id, bio: value ?? "" });
     showToast(value ? "介绍已更新" : "介绍已清除", "success");
     loadList();
   } catch (err) {
@@ -344,9 +349,11 @@ async function editBio(item) {
 
 /** 编辑昵称：promptDialog 输入 → sponsor/update（按记录 id 更新，昵称作用于该 QQ 全部记录） */
 async function editNickname(item) {
-  const value = await promptDialog("请输入该赞助者的昵称（留空取消）：", item.nickname || "", {
-    title: "编辑昵称",
-  });
+  const value = await promptDialog(
+    "请输入该赞助者的昵称（留空并确定可清除昵称；点「刷新昵称」可恢复自动拉取）：",
+    item.nickname || "",
+    { title: "编辑昵称" }
+  );
   if (value === null) return;
   try {
     // update 契约按记录 id 定位，昵称会同步到该 QQ 全部记录；取该 QQ 任意一条记录 id
@@ -356,8 +363,11 @@ async function editNickname(item) {
       showToast("该赞助者暂无记录，无法更新", "error");
       return;
     }
-    await bridge.apiPost("sponsor/update", { id: first.id, nickname: value });
-    showToast("昵称已更新", "success");
+    await bridge.apiPost("sponsor/update", {
+      id: first.id,
+      nickname: value === "" ? "" : value,
+    });
+    showToast(value ? "昵称已更新" : "昵称已清除", "success");
     loadList();
   } catch (err) {
     showToast(`更新失败：${err.message}`, "error");

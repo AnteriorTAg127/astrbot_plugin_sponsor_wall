@@ -1,0 +1,15 @@
+{
+  "metadata": {
+    "display_name": "Sponsor Wall"
+  },
+  "views": {
+    "dashboard": {
+      "title": "Sponsor Wall Management"
+    }
+  },
+  "pages": {
+    "dashboard": {
+      "title": "Sponsor Wall Management"
+    }
+  }
+}

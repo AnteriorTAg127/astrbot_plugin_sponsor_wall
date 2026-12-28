@@ -27,6 +27,8 @@ from astrbot.api import logger
 from astrbot.api.star import Context
 from astrbot.api.web import error_response, json_response, request
 
+from .renderer.t2i_render import normalize_hex_color
+
 if TYPE_CHECKING:  # 仅类型检查使用，运行时按契约鸭子调用
     from .db import SponsorDB
     from .nickname import NicknameService
@@ -68,8 +70,9 @@ _BOOL_KEYS = frozenset(
 )
 # 合法排序规则
 _VALID_SORT_RULES = frozenset({"amount_desc", "time_desc", "amount_asc"})
-# 主题色：#RGB / #RRGGBB（3-6 位十六进制）
-_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,6}$")
+# 标题/副标题最大长度（避免超长文本撑破渲染布局）
+_MAX_TITLE_LEN = 60
+_MAX_SUBTITLE_LEN = 120
 # 主题时间点：HH:MM（24 小时制）
 _HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 # 合法主题模式
@@ -219,6 +222,9 @@ class SponsorWebAPI:
             elif key in {"title", "subtitle"}:
                 if not isinstance(value, str):
                     return error_response(f"字段 {key} 必须为字符串")
+                max_len = _MAX_TITLE_LEN if key == "title" else _MAX_SUBTITLE_LEN
+                if len(value) > max_len:
+                    return error_response(f"字段 {key} 长度不能超过 {max_len} 个字符")
                 validated[key] = value
             elif key == "sort_rule":
                 if value not in _VALID_SORT_RULES:
@@ -237,11 +243,11 @@ class SponsorWebAPI:
                     return error_response("default_limit 必须在 1-100 之间")
                 validated[key] = limit
             elif key == "theme_color":
-                if not isinstance(value, str):
-                    return error_response("theme_color 必须为十六进制颜色字符串")
-                color = value.strip()
-                if not _HEX_COLOR_RE.fullmatch(color):
-                    return error_response("theme_color 必须匹配 #RGB 或 #RRGGBB 格式")
+                color = normalize_hex_color(value)
+                if color is None:
+                    return error_response(
+                        "theme_color 必须为 #RGB / #RGBA / #RRGGBB / #RRGGBBAA 格式"
+                    )
                 validated[key] = color
             elif key == "nickname_retry_max_interval":
                 if isinstance(value, bool):
@@ -316,8 +322,10 @@ class SponsorWebAPI:
             return error_response("保存失败")
         # 触发异步昵称拉取：request_fetch 内部创建后台任务并立即返回，不等待
         # 拉取完成；单独 try/except 保证拉取失败不影响本次响应。
+        # 已有手动管理昵称的 QQ 不触发（_fetch_one 与轮询入口也会按 QQ 粒度跳过）
         try:
-            await self.nickname_service.request_fetch(qq)
+            if not await self.db.is_manual_nickname(qq):
+                await self.nickname_service.request_fetch(qq)
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[sponsor_wall] 触发昵称拉取失败: {e!r}")
         return json_response({"status": "ok", "data": {"id": record_id}})
@@ -337,17 +345,19 @@ class SponsorWebAPI:
         if target is None:
             return error_response("记录不存在")
         fields: dict = {}
+        explicit_nickname = "nickname" in payload and payload["nickname"] is not None
         nickname = payload.get("nickname")
-        if nickname is not None:
+        if explicit_nickname:
             if not isinstance(nickname, str):
                 return error_response("nickname 必须为字符串")
-            if nickname.strip():
-                # 非空：更新该条昵称并置 success，随后同步该 QQ 全部记录（停止重试）
+            nickname = nickname.strip()
+            if nickname:
                 fields["nickname"] = nickname
-                fields["nickname_status"] = "success"
+                fields["nickname_status"] = "manual"
             else:
-                # 空串：仅清除该条昵称缓存
+                # 显式清空：同时阻止后台异步拉取写回旧昵称
                 fields["nickname"] = ""
+                fields["nickname_status"] = "manual_empty"
         if "amount" in payload:
             amount = self._parse_amount(payload["amount"])
             if amount is None:
@@ -375,15 +385,16 @@ class SponsorWebAPI:
             fields["bio"] = bio
         if fields:
             await self.db.update_sponsor(record_id, **fields)
-        if nickname is not None and nickname.strip():
-            # 先更新该条（含 nickname_status=success），再同步该 QQ 全部记录
-            await self.db.set_nickname(target["qq"], nickname, "success")
-        elif bio is not None:
-            # 简介按人级别设置：同步该 QQ 全部记录（与昵称语义一致）
+        # 昵称与简介均按人级别持久化，互不覆盖；同一请求可同时更新两个字段。
+        if explicit_nickname:
+            await self.db.set_nickname(
+                target["qq"], nickname, fields["nickname_status"]
+            )
+        if bio is not None:
             await self.db.set_bio(target["qq"], bio)
-        elif fields:
-            # 非昵称修改（金额/时间/备注）：增量更新该 QQ 昵称（异步拉取，不阻塞响应）。
-            # 手动改名时跳过，避免拉取结果覆盖手动昵称。
+        if not explicit_nickname and bio is None and fields:
+            # 仅修改金额/时间/备注：增量更新该 QQ 昵称（异步拉取，不阻塞响应）。
+            # 手动管理状态由 NicknameService 按 QQ 粒度过滤。
             try:
                 await self.nickname_service.request_fetch(target["qq"])
             except Exception as e:  # noqa: BLE001
@@ -416,7 +427,10 @@ class SponsorWebAPI:
         return json_response({"status": "ok", "data": {}})
 
     async def _post_refresh(self):
-        """POST refresh：立即刷新单个 QQ 的昵称（异步，不阻塞响应）。"""
+        """POST refresh：立即刷新单个 QQ 的昵称（显式操作，可覆盖手动状态）。
+
+        先拉取成功再清除手动状态；OneBot 不可用或返回空昵称时保留原昵称并报错。
+        """
         payload = await request.json(default={})
         if not isinstance(payload, dict):
             return error_response("请求体必须为 JSON 对象")
@@ -424,19 +438,47 @@ class SponsorWebAPI:
         if qq is None:
             return error_response("qq 必须为 5-12 位纯数字")
         try:
-            await self.nickname_service.request_fetch(qq)
+            nickname = await self.nickname_service.fetch_now(qq, force=True)
         except Exception as e:  # noqa: BLE001
-            logger.warning(f"[sponsor_wall] 触发昵称刷新失败: {e!r}")
+            logger.warning(f"[sponsor_wall] 刷新昵称失败: {e!r}")
+            return error_response("昵称刷新失败")
+        if nickname in ("skipped", "error"):
+            return error_response("昵称刷新失败，已保留原昵称")
+        records = await self.db.get_records(qq)
+        if not records:
+            return error_response("未找到该 QQ 的赞助记录")
+        if not (records[0]["nickname"] or "").strip():
+            return error_response("昵称刷新失败，已保留原昵称")
         return json_response({"status": "ok", "data": {}})
 
     async def _post_refresh_all(self):
-        """POST refresh_all：立即刷新全部赞助者的昵称，返回触发数量。"""
+        """POST refresh_all：立即刷新全部赞助者的昵称，返回成功数量（含手动管理）。
+
+        逐个 QQ 同步等待拉取结果：仅对成功拉到昵称的 QQ 清除手动状态，
+        离线或失败的 QQ 保留原昵称，并在全部失败时返回错误。
+        """
         try:
-            count = await self.nickname_service.refresh_all()
+            aggregated = await self.db.get_aggregated()
         except Exception as e:  # noqa: BLE001
-            logger.warning(f"[sponsor_wall] 触发全量昵称刷新失败: {e!r}")
+            logger.warning(f"[sponsor_wall] 获取聚合列表失败: {e!r}")
             return error_response("刷新失败")
-        return json_response({"status": "ok", "data": {"count": count}})
+        qqs = [str(item["qq"]) for item in aggregated if item.get("qq")]
+        refreshed = 0
+        for qq in qqs:
+            try:
+                nickname = await self.nickname_service.fetch_now(qq, force=True)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[sponsor_wall] 刷新 QQ {qq} 昵称失败: {e!r}")
+                continue
+            if nickname in ("skipped", "error"):
+                continue
+            records = await self.db.get_records(qq)
+            if not records or not (records[0]["nickname"] or "").strip():
+                continue
+            refreshed += 1
+        if qqs and refreshed == 0:
+            return error_response("全部昵称刷新失败，已保留原昵称")
+        return json_response({"status": "ok", "data": {"count": refreshed}})
 
     # ---------- 预览 ----------
 

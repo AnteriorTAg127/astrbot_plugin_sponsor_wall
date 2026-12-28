@@ -8,7 +8,7 @@
  */
 
 /** AstrBot 注入的页面 bridge（无需手动引入 SDK） */
-export const bridge = window.AstrBotPluginPage;
+export const bridge = window.AstrBotPluginView;
 
 /**
  * 创建元素；text 通过 textContent 设置（若传入）。
@@ -75,7 +75,7 @@ export function confirmDialog(message, { danger = false, title = "确认操作" 
  * @param {string} message 提示文本
  * @param {string} [defaultValue] 默认值
  * @param {{title?: string}} [opts]
- * @returns {Promise<string|null>} 输入的非空字符串；取消或输入为空时返回 null
+ * @returns {Promise<string|null>} 取消时返回 null；确定时返回输入框文本（可能为空串）
  */
 export function promptDialog(message, defaultValue = "", { title = "输入" } = {}) {
   return new Promise((resolve) => {
@@ -109,10 +109,7 @@ export function promptDialog(message, defaultValue = "", { title = "输入" } = 
     };
 
     cancelBtn.addEventListener("click", () => close(null));
-    okBtn.addEventListener("click", () => {
-      const value = input.value.trim();
-      close(value === "" ? null : value);
-    });
+    okBtn.addEventListener("click", () => close(input.value.trim()));
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter") okBtn.click();
       if (e.key === "Escape") close(null);
