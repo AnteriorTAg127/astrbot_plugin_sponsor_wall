@@ -609,12 +609,13 @@ async def test_refresh_on_manual_qq_does_not_call_onebot_and_restores_auto(
         FakeRequest({"qq": "12345"}),
     ):
         assert (await api._post_refresh()).status_code == 200
-    await asyncio.gather(*service._fetch_tasks)
     assert len(bot.calls) == 1
     records = await db.get_records("12345")
     assert records[0]["nickname"] == "FetchedName"
     assert records[0]["nickname_status"] == "success"
     assert not await db.is_manual_nickname("12345")
+    await asyncio.gather(*service._fetch_tasks)
+    await asyncio.gather(*service._fetch_tasks)
 
 
 @pytest.mark.asyncio
@@ -641,3 +642,175 @@ async def test_update_whitespace_and_null_nickname(db_path: str, opened_dbs):
         resp = await api._post_update()
     assert resp.status_code == 200, resp.body
     assert (await db.get_records("12345"))[0]["nickname"] == "KeptName"
+
+
+@pytest.mark.asyncio
+async def test_plugin_initialize_starts_poll_loop_and_registers_webapi(tmp_path: Path):
+    """initialize() succeeds with a real poll task, ready DB, renderer and WebAPI."""
+    from astrbot_plugin_sponsor_wall.main import SponsorWallPlugin
+
+    context = types.SimpleNamespace(
+        register_web_api=lambda *a, **kw: None,
+        platform_manager=types.SimpleNamespace(get_insts=lambda: []),
+    )
+    plugin = SponsorWallPlugin(context=context)
+    with patch(
+        "astrbot_plugin_sponsor_wall.main.get_astrbot_plugin_data_path",
+        return_value=str(tmp_path),
+    ):
+        await plugin.initialize()
+        try:
+            assert plugin._db_ready is True
+            assert plugin.db is not None and await plugin.db.is_ready()
+            assert plugin.nickname_service is not None
+            poll_task = plugin.nickname_service._poll_task
+            assert poll_task is not None and not poll_task.done()
+            assert poll_task.get_name() == "sponsor-wall-nickname-poll"
+            assert plugin.renderer is not None
+            assert plugin.webapi is not None
+            # Idempotent start() must not replace the running poll task.
+            await plugin.nickname_service.start()
+            assert plugin.nickname_service._poll_task is poll_task
+            assert await plugin.db.get_all_config() == {}
+        finally:
+            await plugin.terminate()
+    assert plugin.nickname_service._poll_task is None
+    assert plugin.db._conn is None
+
+
+@pytest.mark.asyncio
+async def test_poll_loop_runs_pending_fetch_until_stopped(db_path: str, opened_dbs):
+    """The 30s poll loop calls _poll_once and exits cleanly on stop()."""
+    db = await _open_db(db_path)
+    await db.add_sponsor("12345", 10.0, "2026-01-01 10:00:00")
+    service = _make_service(db, _FakeBot("PollName"))
+    calls = 0
+
+    async def _poll_once_once():
+        nonlocal calls
+        calls += 1
+        await NicknameService._poll_once(service)
+
+    service._poll_once = _poll_once_once
+    await service.start()
+    await asyncio.sleep(0.02)
+    await service.stop()
+    assert calls >= 1
+    assert (await db.get_records("12345"))[0]["nickname"] == "PollName"
+
+
+@pytest.mark.asyncio
+async def test_refresh_preserves_manual_nickname_when_onebot_offline(
+    db_path: str, opened_dbs
+):
+    """Offline/failed /refresh and /refresh_all return errors without losing nicknames."""
+    db = await _open_db(db_path)
+    await db.add_sponsor("12345", 10.0, "2026-01-01 10:00:00")
+    await db.add_sponsor("67890", 20.0, "2026-01-01 10:00:00")
+    await db.set_nickname("12345", "ManualName", "manual")
+    await db.set_nickname("67890", "HiddenName", "manual_empty")
+
+    # No aiocqhttp instance available -> fetch_now returns "skipped".
+    service = NicknameService(
+        types.SimpleNamespace(
+            platform_manager=types.SimpleNamespace(get_insts=lambda: [])
+        ),
+        db,
+    )
+    api = _make_api(db, service)
+
+    with patch(
+        "astrbot_plugin_sponsor_wall.core.webapi.request",
+        FakeRequest({"qq": "12345"}),
+    ):
+        resp = await api._post_refresh()
+    assert resp.status_code != 200
+    records = await db.get_records("12345")
+    assert records[0]["nickname"] == "ManualName"
+    assert records[0]["nickname_status"] == "manual"
+
+    with patch(
+        "astrbot_plugin_sponsor_wall.core.webapi.request",
+        FakeRequest({}),
+    ):
+        resp = await api._post_refresh_all()
+    assert resp.status_code != 200
+    assert (await db.get_records("12345"))[0]["nickname"] == "ManualName"
+    assert (await db.get_records("67890"))[0]["nickname_status"] == "manual_empty"
+
+    # OneBot action raising (offline protocol side) also preserves the nickname.
+    async def _raise(*args, **kwargs):
+        raise ConnectionError("OneBot offline")
+
+    offline_bot = types.SimpleNamespace(
+        api=types.SimpleNamespace(call_action=_raise)
+    )
+    offline_service = _make_service(db, offline_bot)
+    offline_api = _make_api(db, offline_service)
+    with patch(
+        "astrbot_plugin_sponsor_wall.core.webapi.request",
+        FakeRequest({"qq": "12345"}),
+    ):
+        resp = await offline_api._post_refresh()
+    assert resp.status_code != 200
+    records = await db.get_records("12345")
+    assert records[0]["nickname"] == "ManualName"
+    assert records[0]["nickname_status"] == "manual"
+
+
+@pytest.mark.asyncio
+async def test_add_sponsor_after_close_returns_controlled_error(db_path: str):
+    """add_sponsor returns '' cleanly when the DB is not initialized or closed."""
+    db = SponsorDB(db_path)
+    assert await db.add_sponsor("12345", 10.0, "2026-01-01 10:00:00") == ""
+    await db.init()
+    await db.close()
+    assert await db.add_sponsor("12345", 10.0, "2026-01-01 10:00:00") == ""
+
+
+@pytest.mark.asyncio
+async def test_fetch_one_status_semantics(db_path: str, opened_dbs):
+    """_fetch_one distinguishes success, skipped (no bot/manual) and error status."""
+    db = await _open_db(db_path)
+    await db.add_sponsor("12345", 10.0, "2026-01-01 10:00:00")
+
+    no_bot_service = NicknameService(
+        types.SimpleNamespace(
+            platform_manager=types.SimpleNamespace(get_insts=lambda: [])
+        ),
+        db,
+    )
+    assert await no_bot_service._fetch_one("12345", 0) == "skipped"
+    # Newly added rows are already pending; skipping must not advance retry state.
+    pending = await db.get_pending_nicknames(time.time())
+    assert len(pending) == 1
+    assert pending[0]["retry_count"] == 0
+    assert (await db.get_records("12345"))[0]["next_retry_at"] == 0
+
+    empty_bot = types.SimpleNamespace(
+        api=types.SimpleNamespace(
+            call_action=lambda *a, **kw: asyncio.sleep(0, result={"nickname": ""})
+        )
+    )
+    empty_service = _make_service(db, empty_bot)
+    assert await empty_service._fetch_one("12345", 0) == "error"
+    records = await db.get_records("12345")
+    assert records[0]["retry_count"] == 1
+    assert records[0]["next_retry_at"] > time.time()
+
+    async def _raise(*args, **kwargs):
+        raise ConnectionError("OneBot offline")
+
+    offline_bot = types.SimpleNamespace(
+        api=types.SimpleNamespace(call_action=_raise)
+    )
+    offline_service = _make_service(db, offline_bot)
+    assert await offline_service._fetch_one("12345", 0) == "error"
+
+    ok_service = _make_service(db, _FakeBot("RealName"))
+    assert await ok_service._fetch_one("12345", 0) == "RealName"
+    assert (await db.get_records("12345"))[0]["nickname"] == "RealName"
+
+    await db.set_nickname("12345", "ManualName", "manual")
+    assert await ok_service._fetch_one("12345", 0) == "skipped"
+    assert (await db.get_records("12345"))[0]["nickname"] == "ManualName"

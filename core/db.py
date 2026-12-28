@@ -149,6 +149,8 @@ class SponsorDB:
             statements: [(sql, params), ...]，同一事务内执行。
         """
         async with self._lock:
+            if self._conn is None:
+                raise RuntimeError("database is not initialized or already closed")
             try:
                 for sql, params in statements:
                     await self._conn.execute(sql, params)
@@ -247,31 +249,41 @@ class SponsorDB:
         详见 README 的已知限制。
         """
         record_id = str(uuid.uuid4())
+        if self._conn is None:
+            logger.error("[sponsor_wall] db.add_sponsor 数据库未初始化或已关闭")
+            return ""
         statuses: list[str] = []
         try:
-            if self._conn is not None:
-                cur = await self._conn.execute(
-                    "SELECT DISTINCT nickname_status FROM sponsors WHERE qq = ?", (qq,)
-                )
-                statuses = [str(row[0] or "pending") for row in await cur.fetchall()]
-                await cur.close()
+            cur = await self._conn.execute(
+                "SELECT DISTINCT nickname_status FROM sponsors WHERE qq = ?", (qq,)
+            )
+            statuses = [str(row[0] or "pending") for row in await cur.fetchall()]
+            await cur.close()
         except Exception as e:
             logger.error(
                 f"[sponsor_wall] db.add_sponsor 读取 QQ {qq} 状态失败: {e}",
                 exc_info=True,
             )
+            return ""
         manual_status = next(
             (s for s in statuses if s in _MANUAL_NICKNAME_STATUSES), None
         )
         nickname = None
         if manual_status == "manual":
-            cur = await self._conn.execute(
-                "SELECT nickname FROM sponsors WHERE qq = ? AND nickname_status = 'manual' LIMIT 1",
-                (qq,),
-            )
-            row = await cur.fetchone()
-            await cur.close()
-            nickname = row[0] if row else None
+            try:
+                cur = await self._conn.execute(
+                    "SELECT nickname FROM sponsors WHERE qq = ? AND nickname_status = 'manual' LIMIT 1",
+                    (qq,),
+                )
+                row = await cur.fetchone()
+                await cur.close()
+                nickname = row[0] if row else None
+            except Exception as e:
+                logger.error(
+                    f"[sponsor_wall] db.add_sponsor 读取 QQ {qq} 手动昵称失败: {e}",
+                    exc_info=True,
+                )
+                return ""
         sql = (
             "INSERT INTO sponsors(id, qq, amount, time, remark, nickname, nickname_status)"
             " VALUES(?, ?, ?, ?, ?, ?, ?)"
@@ -312,34 +324,6 @@ class SponsorDB:
                 exc_info=True,
             )
             return False
-
-    async def reset_manual_nicknames(self) -> int:
-        """Restore automatic nickname fetching for all user-managed records.
-
-        Returns:
-            Number of affected records.
-        """
-        placeholders = ", ".join("?" for _ in _MANUAL_NICKNAME_STATUSES)
-        sql = (
-            "UPDATE sponsors SET nickname_status = 'pending', nickname = '',"
-            " retry_count = 0, next_retry_at = 0"
-            f" WHERE nickname_status IN ({placeholders})"
-        )
-        try:
-            if self._conn is None:
-                return 0
-            async with self._lock:
-                cur = await self._conn.execute(sql, (*_MANUAL_NICKNAME_STATUSES,))
-                changed = cur.rowcount
-                await cur.close()
-                await self._conn.commit()
-            return changed
-        except Exception as e:
-            logger.error(
-                f"[sponsor_wall] db.reset_manual_nicknames 失败: {e}",
-                exc_info=True,
-            )
-            return 0
 
     async def update_sponsor(self, record_id: str, **fields: Any) -> None:
         """按白名单字段更新一条记录；白名单外的键被忽略。"""

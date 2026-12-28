@@ -105,8 +105,16 @@ class NicknameService:
                 count += 1
         return count
 
-    async def _request_fetch_task(self, qq: str, force: bool = False) -> None:
-        """request_fetch 的后台任务：读取当前重试次数后执行一次拉取。"""
+    async def fetch_now(self, qq: str, force: bool = False) -> str:
+        """立即拉取一次昵称并等待结果，返回 ``_fetch_one`` 的状态/昵称。
+
+        Args:
+            qq: 目标 QQ。
+            force: 显式刷新时为 True，可覆盖手动管理状态。
+
+        Returns:
+            成功时为拉取到的昵称；否则为 "skipped" 或 "error"。
+        """
         retry_count = 0
         try:
             records = await self.db.get_records(qq)
@@ -114,7 +122,25 @@ class NicknameService:
                 retry_count = int(records[-1].get("retry_count") or 0)
         except Exception as e:
             logger.warning(f"读取 QQ {qq} 的重试次数失败，按 0 处理: {e}")
-        await self._fetch_one(qq, retry_count, force=force)
+        return await self._fetch_one(qq, retry_count, force=force)
+
+    async def _request_fetch_task(self, qq: str, force: bool = False) -> None:
+        """request_fetch 的后台任务：读取当前重试次数后执行一次拉取。"""
+        await self.fetch_now(qq, force=force)
+
+    async def _poll_loop(self) -> None:
+        """后台轮询循环：每 30s 取一次待重试队列并逐个拉取。"""
+        logger.info("昵称拉取服务已启动（轮询周期 30s）")
+        while not self._stop_event.is_set():
+            try:
+                await self._poll_once()
+            except Exception as e:
+                logger.warning(f"昵称轮询异常: {e}")
+            # 可中断的等待：stop() 置位事件后立即退出循环
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=_POLL_INTERVAL)
+            except TimeoutError:
+                pass
 
     async def _poll_once(self) -> None:
         """处理一轮待重试队列（轮询入口按 QQ 手动管理状态过滤）。"""
@@ -144,8 +170,9 @@ class NicknameService:
             force: 是否允许覆盖手动管理状态（仅显式刷新使用）。
 
         Returns:
-            "fetched" 表示已调用 OneBot 并写入或尝试拉取；"skipped" 表示手动
-            管理状态拦截了自动拉取（未调用 OneBot）。
+            Fetched nickname string on success; "skipped" when manual management
+            or a missing platform instance prevented the call (no retry scheduled);
+            "error" when OneBot returned no nickname or raised (retry scheduled).
         """
         try:
             if not force and await self.db.is_manual_nickname(qq):
@@ -156,7 +183,7 @@ class NicknameService:
             if bot is None:
                 # 无目标平台实例：本轮跳过，下一轮轮询再试（不推进退避）
                 logger.warning("未找到 aiocqhttp 平台实例，昵称拉取本轮跳过")
-                return "fetched"
+                return "skipped"
             info = await asyncio.wait_for(
                 bot.api.call_action("get_stranger_info", user_id=int(qq)),
                 timeout=_FETCH_TIMEOUT,
@@ -165,14 +192,14 @@ class NicknameService:
             if not nickname:
                 logger.warning(f"get_stranger_info 未返回昵称: qq={qq}")
                 await self._schedule_retry(qq, retry_count)
-                return "fetched"
+                return "error"
             await self.db.set_nickname(qq, str(nickname), "success")
             logger.info(f"昵称拉取成功: {qq} -> {nickname}")
-            return "fetched"
+            return str(nickname)
         except Exception as e:
-            logger.warning(f"昵称拉取失败: qq={qq}, err={e}")
+            logger.warning(f"昵称拉取失败: {qq}, err={e}")
             await self._schedule_retry(qq, retry_count)
-            return "fetched"
+            return "error"
 
     async def _schedule_retry(self, qq: str, retry_count: int) -> None:
         """按指数退避计算下次重试时间并持久化（重启不丢队列）。"""

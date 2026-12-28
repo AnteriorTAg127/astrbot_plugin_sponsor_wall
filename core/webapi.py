@@ -427,7 +427,10 @@ class SponsorWebAPI:
         return json_response({"status": "ok", "data": {}})
 
     async def _post_refresh(self):
-        """POST refresh：立即刷新单个 QQ 的昵称（显式操作，可覆盖手动状态）。"""
+        """POST refresh：立即刷新单个 QQ 的昵称（显式操作，可覆盖手动状态）。
+
+        先拉取成功再清除手动状态；OneBot 不可用或返回空昵称时保留原昵称并报错。
+        """
         payload = await request.json(default={})
         if not isinstance(payload, dict):
             return error_response("请求体必须为 JSON 对象")
@@ -435,23 +438,47 @@ class SponsorWebAPI:
         if qq is None:
             return error_response("qq 必须为 5-12 位纯数字")
         try:
-            # 显式刷新手动/清空昵称时先恢复自动拉取，避免后台刷新再次跳过该 QQ。
-            if await self.db.is_manual_nickname(qq):
-                await self.db.set_nickname(qq, "", "pending")
-            await self.nickname_service.request_fetch(qq, force=True)
+            nickname = await self.nickname_service.fetch_now(qq, force=True)
         except Exception as e:  # noqa: BLE001
-            logger.warning(f"[sponsor_wall] 触发昵称刷新失败: {e!r}")
+            logger.warning(f"[sponsor_wall] 刷新昵称失败: {e!r}")
+            return error_response("昵称刷新失败")
+        if nickname in ("skipped", "error"):
+            return error_response("昵称刷新失败，已保留原昵称")
+        records = await self.db.get_records(qq)
+        if not records:
+            return error_response("未找到该 QQ 的赞助记录")
+        if not (records[0]["nickname"] or "").strip():
+            return error_response("昵称刷新失败，已保留原昵称")
         return json_response({"status": "ok", "data": {}})
 
     async def _post_refresh_all(self):
-        """POST refresh_all：立即刷新全部赞助者的昵称，返回触发数量（含手动管理）。"""
+        """POST refresh_all：立即刷新全部赞助者的昵称，返回成功数量（含手动管理）。
+
+        逐个 QQ 同步等待拉取结果：仅对成功拉到昵称的 QQ 清除手动状态，
+        离线或失败的 QQ 保留原昵称，并在全部失败时返回错误。
+        """
         try:
-            await self.db.reset_manual_nicknames()
-            count = await self.nickname_service.refresh_all(force=True)
+            aggregated = await self.db.get_aggregated()
         except Exception as e:  # noqa: BLE001
-            logger.warning(f"[sponsor_wall] 触发全量昵称刷新失败: {e!r}")
+            logger.warning(f"[sponsor_wall] 获取聚合列表失败: {e!r}")
             return error_response("刷新失败")
-        return json_response({"status": "ok", "data": {"count": count}})
+        qqs = [str(item["qq"]) for item in aggregated if item.get("qq")]
+        refreshed = 0
+        for qq in qqs:
+            try:
+                nickname = await self.nickname_service.fetch_now(qq, force=True)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[sponsor_wall] 刷新 QQ {qq} 昵称失败: {e!r}")
+                continue
+            if nickname in ("skipped", "error"):
+                continue
+            records = await self.db.get_records(qq)
+            if not records or not (records[0]["nickname"] or "").strip():
+                continue
+            refreshed += 1
+        if qqs and refreshed == 0:
+            return error_response("全部昵称刷新失败，已保留原昵称")
+        return json_response({"status": "ok", "data": {"count": refreshed}})
 
     # ---------- 预览 ----------
 

@@ -3,12 +3,10 @@
 ## Unreleased
 
 ### Fixed
-- Restore automatic nickname refresh for `success` records: `/sponsor/refresh`, `/sponsor/refresh_all`, and amount-change incremental refresh now update previously auto-fetched nicknames instead of silently skipping them.
-- Protect user-managed nicknames QQ-wide (`manual` / `manual_empty`) from background fetches, the 30s poll, retry queue, and new same-QQ sponsorships; explicit refresh restores automatic fetching.
-- Skip manual QQs before calling OneBot when a background fetch is attempted, avoiding a wasted `get_stranger_info` call.
-- Handle `nickname: null` and whitespace-only nicknames in `POST /sponsor/update` without internal errors or stray whitespace persistence.
-- Add `.astrbot-plugin/i18n` page titles so AstrBot v4.29 displays a readable dashboard tab title instead of `dashboard`.
-- Make regression tests independent of the `<AstrBot>/data/plugins/` directory layout and lower the minimum host version to 4.29.
+- Restore the 30s `_poll_loop` so `NicknameService.start()` / `SponsorWallPlugin.initialize()` no longer fail with `AttributeError` and leave the plugin unusable.
+- Make `/sponsor/refresh` and `/sponsor/refresh_all` non-destructive: wait for a successful OneBot fetch before clearing manual/manual_empty status; offline or empty responses return an error and keep the existing nickname. Add a confirmation dialog to the bulk refresh button.
+- Guard `SponsorDB.add_sponsor` and `_write` against a closed/uninitialized connection, returning a controlled error instead of leaking `AttributeError`.
+- Return accurate `_fetch_one` statuses: nickname on success, `skipped` for manual or missing platform, `error` for failed OneBot calls with backoff scheduled.
 
 ### Upgrade notes
 - **Old databases require re-setting manual nicknames**: legacy manual nicknames and auto-fetched nicknames were both stored with `nickname_status = success`, and the database has no nickname-source field. Automatically migrating all `success` rows to `manual` would permanently freeze auto-fetched nicknames, so no status-based migration is performed. After upgrading, old manual nicknames may be overwritten by OneBot results on amount edit, incremental refresh, or explicit refresh; re-edit each nickname you want to keep (writes `manual`), or click "刷新昵称" to restore automatic fetching.

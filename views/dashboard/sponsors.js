@@ -34,14 +34,19 @@ export function init() {
   loadList();
 }
 
-/** 刷新全部昵称：后端逐个异步拉取，立即返回触发数量 */
+/** 刷新全部昵称：后端逐个拉取，仅对成功拉到的 QQ 清除手动状态 */
 async function refreshAllNicknames() {
+  const ok = await confirmDialog(
+    "刷新全部昵称会覆盖用户手动设置或清空的昵称，并重新拉取所有赞助者的昵称。确定继续吗？",
+    { danger: true, title: "确认刷新全部昵称" }
+  );
+  if (!ok) return;
   const btn = document.getElementById("btn-refresh-all");
   btn.disabled = true;
   try {
     const data = await bridge.apiPost("sponsor/refresh_all", {});
     const count = data?.count ?? 0;
-    showToast(`已触发 ${count} 位赞助者的昵称刷新，稍后自动更新`, "success");
+    showToast(`已刷新 ${count} 位赞助者的昵称`, "success");
     loadList();
   } catch (err) {
     showToast(`刷新失败：${err.message}`, "error");
@@ -54,7 +59,7 @@ async function refreshAllNicknames() {
 async function refreshNickname(item) {
   try {
     await bridge.apiPost("sponsor/refresh", { qq: item.qq });
-    showToast(`已触发 QQ ${item.qq} 的昵称刷新`, "success");
+    showToast(`已刷新 QQ ${item.qq} 的昵称`, "success");
     loadList();
   } catch (err) {
     showToast(`刷新失败：${err.message}`, "error");
