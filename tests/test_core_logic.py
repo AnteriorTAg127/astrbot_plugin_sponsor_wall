@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import sys
+import time
 import types
 from datetime import datetime
 from pathlib import Path
@@ -50,6 +51,8 @@ from astrbot_plugin_sponsor_wall.core.webapi import (  # noqa: E402
     SponsorWebAPI,
 )
 
+_OPENED_DBS: list[SponsorDB] = []
+
 
 class FakeRequest:
     """Minimal stand-in for astrbot.api.web.request."""
@@ -68,8 +71,8 @@ class FakeNicknameService:
     def __init__(self) -> None:
         self.fetched: list[str] = []
 
-    async def request_fetch(self, qq: str) -> None:
-        self.fetched.append(qq)
+    async def request_fetch(self, qq: str, force: bool = False) -> None:
+        self.fetched.append((qq, force))
 
 
 def _make_api(db: SponsorDB, nickname_service=None) -> SponsorWebAPI:
@@ -86,19 +89,13 @@ def db_path(tmp_path: Path) -> str:
     return str(tmp_path / "sponsors.db")
 
 
-_OPENED_DBS: list[SponsorDB] = []
-
-
 @pytest.fixture
-def close_dbs():
-    """Return an async closer to call at the end of each async test."""
-
-    async def _close() -> None:
-        for database in _OPENED_DBS:
-            await database.close()
-        _OPENED_DBS.clear()
-
-    return _close
+def opened_dbs():
+    """Close tracked DB connections in teardown even when a test fails."""
+    yield
+    for database in _OPENED_DBS:
+        asyncio.run(database.close())
+    _OPENED_DBS.clear()
 
 
 async def _open_db(path: str) -> SponsorDB:
@@ -109,7 +106,7 @@ async def _open_db(path: str) -> SponsorDB:
 
 
 @pytest.mark.asyncio
-async def test_theme_color_normalization_matches_renderer(db_path: str, close_dbs):
+async def test_theme_color_normalization_matches_renderer(db_path: str, opened_dbs):
     """Saved colors normalize to #RRGGBB and match renderer CSS output."""
     db = await _open_db(db_path)
     api = _make_api(db)
@@ -141,11 +138,10 @@ async def test_theme_color_normalization_matches_renderer(db_path: str, close_db
         ):
             resp = await api._post_settings()
         assert resp.status_code != 200, bad
-    await close_dbs()
 
 
 @pytest.mark.asyncio
-async def test_update_nickname_and_bio_together_atomically(db_path: str, close_dbs):
+async def test_update_nickname_and_bio_together_atomically(db_path: str, opened_dbs):
     """nickname + bio in one update persists both fields and propagates per QQ."""
     db = await _open_db(db_path)
     rid1 = await db.add_sponsor("12345", 10.0, "2026-01-01 10:00:00")
@@ -166,12 +162,11 @@ async def test_update_nickname_and_bio_together_atomically(db_path: str, close_d
         rid2: ("Alice", "VIP", "manual"),
     }
     assert nickname_service.fetched == []
-    await close_dbs()
     await db.close()
 
 
 @pytest.mark.asyncio
-async def test_explicit_empty_nickname_blocks_async_fetch_overwrite(db_path: str, close_dbs):
+async def test_explicit_empty_nickname_blocks_async_fetch_overwrite(db_path: str, opened_dbs):
     """An explicitly cleared nickname is not restored by NicknameService."""
     db = await _open_db(db_path)
     rid = await db.add_sponsor("12345", 10.0, "2026-01-01 10:00:00")
@@ -211,12 +206,11 @@ async def test_explicit_empty_nickname_blocks_async_fetch_overwrite(db_path: str
     )
     await service._fetch_one("12345", 0)
     assert (await db.get_records("12345"))[0]["nickname"] == ""
-    await close_dbs()
     await db.close()
 
 
 @pytest.mark.asyncio
-async def test_request_fetch_dedupes_inflight_qq(db_path: str, close_dbs):
+async def test_request_fetch_dedupes_inflight_qq(db_path: str, opened_dbs):
     """Concurrent request_fetch calls for the same QQ create one task."""
     db = await _open_db(db_path)
     gate = asyncio.Event()
@@ -252,12 +246,11 @@ async def test_request_fetch_dedupes_inflight_qq(db_path: str, close_dbs):
     gate.set()
     await asyncio.gather(*service._fetch_tasks)
     assert calls == 1
-    await close_dbs()
     await db.close()
 
 
 @pytest.mark.asyncio
-async def test_fetch_one_times_out_on_hanging_action(db_path: str, close_dbs):
+async def test_fetch_one_times_out_on_hanging_action(db_path: str, opened_dbs):
     """A hanging get_stranger_info call is bounded by _FETCH_TIMEOUT."""
     db = await _open_db(db_path)
 
@@ -287,7 +280,6 @@ async def test_fetch_one_times_out_on_hanging_action(db_path: str, close_dbs):
     ):
         await asyncio.wait_for(service._fetch_one("12345", 0), timeout=1.0)
     assert (await db.get_records("12345")) == []
-    await close_dbs()
     await db.close()
 
 
@@ -306,7 +298,7 @@ async def test_corrupted_db_is_not_ready(tmp_path: Path):
     await db.close()
 
     with patch(
-        "astrbot_plugin_sponsor_wall.main.get_astrbot_data_path",
+        "astrbot_plugin_sponsor_wall.main.get_astrbot_plugin_data_path",
         return_value=str(tmp_path),
     ):
         await plugin.initialize()
@@ -315,7 +307,7 @@ async def test_corrupted_db_is_not_ready(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_settings_title_length_and_partial_update_keeps_existing(db_path: str, close_dbs):
+async def test_settings_title_length_and_partial_update_keeps_existing(db_path: str, opened_dbs):
     """Titles are bounded, and partial settings POST preserves other keys."""
     db = await _open_db(db_path)
     api = _make_api(db)
@@ -334,7 +326,6 @@ async def test_settings_title_length_and_partial_update_keeps_existing(db_path: 
     assert resp.status_code == 200
     assert await db.get_config("theme_color") == "#112233"
     assert await db.get_config("title") == "Keep"
-    await close_dbs()
 
 
 class _FakeBot:
@@ -367,7 +358,7 @@ def _make_service(db: SponsorDB, bot: _FakeBot) -> NicknameService:
 
 
 @pytest.mark.asyncio
-async def test_auto_fetched_success_nickname_stays_refreshable(db_path: str, close_dbs):
+async def test_auto_fetched_success_nickname_stays_refreshable(db_path: str, opened_dbs):
     """Legacy success records are refreshed by _fetch_one, /refresh, and /refresh_all."""
     db = await _open_db(db_path)
     await db.add_sponsor("12345", 10.0, "2026-01-01 10:00:00")
@@ -403,11 +394,10 @@ async def test_auto_fetched_success_nickname_stays_refreshable(db_path: str, clo
     assert records[0]["nickname"] == "NewName"
     assert records[0]["nickname_status"] == "success"
     assert len(bot.calls) == 3
-    await close_dbs()
 
 
 @pytest.mark.asyncio
-async def test_amount_update_refreshes_auto_fetched_nickname(db_path: str, close_dbs):
+async def test_amount_update_refreshes_auto_fetched_nickname(db_path: str, opened_dbs):
     """Editing amount on a success record triggers an incremental nickname refresh."""
     db = await _open_db(db_path)
     rid = await db.add_sponsor("12345", 10.0, "2026-01-01 10:00:00")
@@ -427,12 +417,11 @@ async def test_amount_update_refreshes_auto_fetched_nickname(db_path: str, close
     assert records[0]["amount"] == 20.0
     assert records[0]["nickname"] == "IncrementalName"
     assert records[0]["nickname_status"] == "success"
-    await close_dbs()
 
 
 @pytest.mark.asyncio
-async def test_manual_nickname_survives_refresh_requests(db_path: str, close_dbs):
-    """Manually set nicknames stay untouched across refresh and amount updates."""
+async def test_manual_nickname_survives_refresh_requests(db_path: str, opened_dbs):
+    """Manually set nicknames stay untouched across background updates and polling."""
     db = await _open_db(db_path)
     rid = await db.add_sponsor("12345", 10.0, "2026-01-01 10:00:00")
     bot = _FakeBot("FetchedName")
@@ -449,6 +438,7 @@ async def test_manual_nickname_survives_refresh_requests(db_path: str, close_dbs
     assert records[0]["nickname"] == "ManualName"
     assert records[0]["nickname_status"] == "manual"
 
+    # Explicit /sponsor/refresh restores automatic fetching by overriding manual.
     with patch(
         "astrbot_plugin_sponsor_wall.core.webapi.request",
         FakeRequest({"qq": "12345"}),
@@ -456,7 +446,19 @@ async def test_manual_nickname_survives_refresh_requests(db_path: str, close_dbs
         resp = await api._post_refresh()
     assert resp.status_code == 200, resp.body
     await asyncio.gather(*service._fetch_tasks)
-    assert len(bot.calls) == 1  # explicit refresh attempted
+    assert len(bot.calls) == 1
+    records = await db.get_records("12345")
+    assert records[0]["nickname"] == "FetchedName"
+    assert records[0]["nickname_status"] == "success"
+    bot.calls.clear()
+
+    # Restore manual and verify background paths (add / update / poll) never overwrite.
+    with patch(
+        "astrbot_plugin_sponsor_wall.core.webapi.request",
+        FakeRequest({"id": rid, "nickname": "ManualName"}),
+    ):
+        resp = await api._post_update()
+    assert resp.status_code == 200, resp.body
     bot.calls.clear()
     with patch(
         "astrbot_plugin_sponsor_wall.core.webapi.request",
@@ -465,16 +467,102 @@ async def test_manual_nickname_survives_refresh_requests(db_path: str, close_dbs
         resp = await api._post_update()
     assert resp.status_code == 200, resp.body
     await asyncio.gather(*service._fetch_tasks)
-    assert len(bot.calls) == 1  # one API call for the incremental update
+    assert bot.calls == []
+
+    with patch(
+        "astrbot_plugin_sponsor_wall.core.webapi.request",
+        FakeRequest({"qq": "12345", "amount": 5.0}),
+    ):
+        resp = await api._post_add()
+    assert resp.status_code == 200, resp.body
+    await asyncio.gather(*service._fetch_tasks)
+    assert bot.calls == []
+
     records = await db.get_records("12345")
-    assert records[0]["amount"] == 30.0
-    assert records[0]["nickname"] == "ManualName"
-    assert records[0]["nickname_status"] == "manual"
-    await close_dbs()
+    assert {r["amount"] for r in records} == {30.0, 5.0}
+    assert all(r["nickname"] == "ManualName" for r in records)
+    assert all(r["nickname_status"] == "manual" for r in records)
+    await db.mark_retry("12345", time.time() - 10, 1)
+    assert await db.get_pending_nicknames(time.time()) == []
+    await service._poll_once()
+    assert bot.calls == []
+    assert all(r["nickname"] == "ManualName" for r in await db.get_records("12345"))
 
 
 @pytest.mark.asyncio
-async def test_update_whitespace_and_null_nickname(db_path: str, close_dbs):
+async def test_explicit_refresh_restores_auto_fetch_from_manual_and_empty(db_path: str, opened_dbs):
+    """Explicit /refresh and /refresh_all clear manual/manual_empty and fetch again."""
+    db = await _open_db(db_path)
+    rid = await db.add_sponsor("12345", 10.0, "2026-01-01 10:00:00")
+    rid2 = await db.add_sponsor("67890", 20.0, "2026-01-01 10:00:00")
+    bot = _FakeBot("FetchedName")
+    service = _make_service(db, bot)
+    api = _make_api(db, service)
+
+    with patch(
+        "astrbot_plugin_sponsor_wall.core.webapi.request",
+        FakeRequest({"id": rid, "nickname": "ManualName"}),
+    ):
+        assert (await api._post_update()).status_code == 200
+    with patch(
+        "astrbot_plugin_sponsor_wall.core.webapi.request",
+        FakeRequest({"id": rid2, "nickname": "   "}),
+    ):
+        assert (await api._post_update()).status_code == 200
+    assert {(await db.get_records(q))[0]["nickname_status"] for q in ("12345", "67890")} == {
+        "manual",
+        "manual_empty",
+    }
+
+    with patch(
+        "astrbot_plugin_sponsor_wall.core.webapi.request",
+        FakeRequest({"qq": "12345"}),
+    ):
+        resp = await api._post_refresh()
+    assert resp.status_code == 200, resp.body
+    await asyncio.gather(*service._fetch_tasks)
+    assert (await db.get_records("12345"))[0]["nickname"] == "FetchedName"
+    assert (await db.get_records("12345"))[0]["nickname_status"] == "success"
+    assert (await db.get_records("67890"))[0]["nickname_status"] == "manual_empty"
+
+    await db.set_nickname("12345", "ManualAgain", "manual")
+    with patch(
+        "astrbot_plugin_sponsor_wall.core.webapi.request",
+        FakeRequest({}),
+    ):
+        resp = await api._post_refresh_all()
+    assert resp.status_code == 200, resp.body
+    assert json.loads(resp.body) == {"status": "ok", "data": {"count": 2}}
+    await asyncio.gather(*service._fetch_tasks)
+    for qq in ("12345", "67890"):
+        records = await db.get_records(qq)
+        assert records[0]["nickname"] == "FetchedName"
+        assert records[0]["nickname_status"] == "success"
+    assert len(bot.calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_poll_entry_filters_manual_qq_with_stale_pending_records(db_path: str, opened_dbs):
+    """The 30s poll entry skips manual QQs even when a stale pending row exists."""
+    db = await _open_db(db_path)
+    rid = await db.add_sponsor("12345", 10.0, "2026-01-01 10:00:00")
+    await db.add_sponsor("12345", 5.0, "2026-01-01 11:00:00")
+    await db.set_nickname("12345", "ManualName", "manual")
+    await db.update_sponsor(rid, nickname_status="pending", next_retry_at=time.time() - 10)
+
+    # Simulate the queue returning a manual QQ (defense in depth at poll entry).
+    bot = _FakeBot("FetchedName")
+    service = _make_service(db, bot)
+    with patch.object(
+        db, "get_pending_nicknames", return_value=[{"qq": "12345", "retry_count": 0}]
+    ):
+        await service._poll_once()
+    assert bot.calls == []
+    assert (await db.get_records("12345"))[0]["nickname"] == "ManualName"
+
+
+@pytest.mark.asyncio
+async def test_update_whitespace_and_null_nickname(db_path: str, opened_dbs):
     """Whitespace-only nickname clears it; null nickname is ignored without KeyError."""
     db = await _open_db(db_path)
     rid = await db.add_sponsor("12345", 10.0, "2026-01-01 10:00:00")
@@ -497,4 +585,3 @@ async def test_update_whitespace_and_null_nickname(db_path: str, close_dbs):
         resp = await api._post_update()
     assert resp.status_code == 200, resp.body
     assert (await db.get_records("12345"))[0]["nickname"] == "KeptName"
-    await close_dbs()

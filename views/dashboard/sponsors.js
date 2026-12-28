@@ -345,7 +345,7 @@ async function editBio(item) {
 /** 编辑昵称：promptDialog 输入 → sponsor/update（按记录 id 更新，昵称作用于该 QQ 全部记录） */
 async function editNickname(item) {
   const value = await promptDialog(
-    "请输入该赞助者的昵称（留空并确定可清除昵称，恢复自动拉取请点「刷新昵称」）：",
+    "请输入该赞助者的昵称（留空并确定可清除昵称；点「刷新昵称」可恢复自动拉取）：",
     item.nickname || "",
     { title: "编辑昵称" }
   );

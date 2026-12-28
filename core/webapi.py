@@ -322,8 +322,10 @@ class SponsorWebAPI:
             return error_response("保存失败")
         # 触发异步昵称拉取：request_fetch 内部创建后台任务并立即返回，不等待
         # 拉取完成；单独 try/except 保证拉取失败不影响本次响应。
+        # 已有手动管理昵称的 QQ 不触发（_fetch_one 与轮询入口也会按 QQ 粒度跳过）
         try:
-            await self.nickname_service.request_fetch(qq)
+            if not await self.db.is_manual_nickname(qq):
+                await self.nickname_service.request_fetch(qq)
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[sponsor_wall] 触发昵称拉取失败: {e!r}")
         return json_response({"status": "ok", "data": {"id": record_id}})
@@ -392,6 +394,7 @@ class SponsorWebAPI:
             await self.db.set_bio(target["qq"], bio)
         if not explicit_nickname and bio is None and fields:
             # 仅修改金额/时间/备注：增量更新该 QQ 昵称（异步拉取，不阻塞响应）。
+            # 手动管理状态由 NicknameService 按 QQ 粒度过滤。
             try:
                 await self.nickname_service.request_fetch(target["qq"])
             except Exception as e:  # noqa: BLE001
@@ -424,7 +427,7 @@ class SponsorWebAPI:
         return json_response({"status": "ok", "data": {}})
 
     async def _post_refresh(self):
-        """POST refresh：立即刷新单个 QQ 的昵称（异步，不阻塞响应）。"""
+        """POST refresh：立即刷新单个 QQ 的昵称（显式操作，可覆盖手动状态）。"""
         payload = await request.json(default={})
         if not isinstance(payload, dict):
             return error_response("请求体必须为 JSON 对象")
@@ -432,15 +435,15 @@ class SponsorWebAPI:
         if qq is None:
             return error_response("qq 必须为 5-12 位纯数字")
         try:
-            await self.nickname_service.request_fetch(qq)
+            await self.nickname_service.request_fetch(qq, force=True)
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[sponsor_wall] 触发昵称刷新失败: {e!r}")
         return json_response({"status": "ok", "data": {}})
 
     async def _post_refresh_all(self):
-        """POST refresh_all：立即刷新全部赞助者的昵称，返回触发数量。"""
+        """POST refresh_all：立即刷新全部赞助者的昵称，返回触发数量（含手动管理）。"""
         try:
-            count = await self.nickname_service.refresh_all()
+            count = await self.nickname_service.refresh_all(force=True)
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[sponsor_wall] 触发全量昵称刷新失败: {e!r}")
             return error_response("刷新失败")

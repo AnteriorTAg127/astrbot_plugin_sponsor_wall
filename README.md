@@ -19,7 +19,7 @@
 git clone https://github.com/AnteriorTAg127/astrbot_plugin_sponsor_wall
 ```
 
-依赖：`aiosqlite>=0.21.0`（AstrBot 安装插件时自动安装）；要求 AstrBot >= 4.29。
+依赖：`aiosqlite>=0.21.0`（AstrBot 安装插件时自动安装）；要求 AstrBot >= 4.29（Dashboard `views` 与 `astrbot.core.utils.astrbot_path` 从 4.29 起可用；4.30.0-alpha.1 起才有公共 API `astrbot.api.util.get_astrbot_plugin_data_path`，本插件使用内部路径助手以兼容 4.29）。
 
 ## 指令
 
@@ -38,9 +38,23 @@ git clone https://github.com/AnteriorTAg127/astrbot_plugin_sponsor_wall
 
 所有配置存于数据库，无需（也不使用）AstrBot 原生插件配置面板。
 
-## 开发
+## 昵称来源与手动管理
+
+- **自动拉取**：新增赞助者时通过 OneBot `get_stranger_info` 拉取昵称；失败按指数退避重试（最小 60s，重启不丢队列）。仅修改金额/时间/备注时也会触发一次增量刷新。
+- **手动昵称**：在明细行编辑昵称并填写非空内容后，该 QQ 的全部记录标记为 `manual`，后续自动拉取、轮询与增量刷新均不会覆盖；新增同 QQ 赞助记录也会继承手动状态。
+- **清空昵称**：编辑昵称留空确定后标记为 `manual_empty`，隐藏昵称且阻止后台自动写回。
+- **刷新昵称 / 刷新全部昵称**：行内「刷新昵称」与顶部「刷新全部昵称」是显式操作，会覆盖手动或清空状态并重新拉取昵称，使该 QQ 恢复为自动拉取（`success`）。
+- **旧库限制**：4.30 之前版本没有 `manual` 状态，历史手动昵称曾以 `success` 落库；数据库不保存昵称来源，无法安全区分历史手动填值与自动拉取结果，因此不自动迁移，升级后如需恢复自动拉取请点「刷新昵称」。
+
+## 开发与测试
 
 详见 `开发/` 目录下的设计文档（PRD、分工、测试、调试记录，不随插件发布）。
+
+运行回归测试（不依赖 `<AstrBot>/data/plugins/` 目录布局，可用 `ASTRBOT_ROOT` 指定宿主根目录）：
+
+```bash
+ASTRBOT_ROOT=/path/to/AstrBot pytest tests -q
+```
 
 ## License
 
