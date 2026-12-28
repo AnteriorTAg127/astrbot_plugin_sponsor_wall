@@ -435,6 +435,9 @@ class SponsorWebAPI:
         if qq is None:
             return error_response("qq 必须为 5-12 位纯数字")
         try:
+            # 显式刷新手动/清空昵称时先恢复自动拉取，避免后台刷新再次跳过该 QQ。
+            if await self.db.is_manual_nickname(qq):
+                await self.db.set_nickname(qq, "", "pending")
             await self.nickname_service.request_fetch(qq, force=True)
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[sponsor_wall] 触发昵称刷新失败: {e!r}")
@@ -443,6 +446,7 @@ class SponsorWebAPI:
     async def _post_refresh_all(self):
         """POST refresh_all：立即刷新全部赞助者的昵称，返回触发数量（含手动管理）。"""
         try:
+            await self.db.reset_manual_nicknames()
             count = await self.nickname_service.refresh_all(force=True)
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[sponsor_wall] 触发全量昵称刷新失败: {e!r}")

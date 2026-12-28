@@ -438,6 +438,10 @@ async def test_manual_nickname_survives_refresh_requests(db_path: str, opened_db
     assert records[0]["nickname"] == "ManualName"
     assert records[0]["nickname_status"] == "manual"
 
+    # Background fetch on manual QQ returns "skipped" without calling OneBot.
+    assert await service._fetch_one("12345", 0) == "skipped"
+    assert bot.calls == []
+
     # Explicit /sponsor/refresh restores automatic fetching by overriding manual.
     with patch(
         "astrbot_plugin_sponsor_wall.core.webapi.request",
@@ -514,6 +518,11 @@ async def test_explicit_refresh_restores_auto_fetch_from_manual_and_empty(db_pat
         "manual_empty",
     }
 
+    # Manual QQs are skipped before any OneBot action is attempted.
+    assert await service._fetch_one("12345", 0) == "skipped"
+    assert await service._fetch_one("67890", 0) == "skipped"
+    assert bot.calls == []
+
     with patch(
         "astrbot_plugin_sponsor_wall.core.webapi.request",
         FakeRequest({"qq": "12345"}),
@@ -526,6 +535,9 @@ async def test_explicit_refresh_restores_auto_fetch_from_manual_and_empty(db_pat
     assert (await db.get_records("67890"))[0]["nickname_status"] == "manual_empty"
 
     await db.set_nickname("12345", "ManualAgain", "manual")
+    assert await service._fetch_one("12345", 0) == "skipped"
+    assert len(bot.calls) == 1  # only the earlier explicit /refresh called OneBot
+    bot.calls.clear()
     with patch(
         "astrbot_plugin_sponsor_wall.core.webapi.request",
         FakeRequest({}),
@@ -538,7 +550,7 @@ async def test_explicit_refresh_restores_auto_fetch_from_manual_and_empty(db_pat
         records = await db.get_records(qq)
         assert records[0]["nickname"] == "FetchedName"
         assert records[0]["nickname_status"] == "success"
-    assert len(bot.calls) == 3
+    assert len(bot.calls) == 2  # one explicit /refresh + two /refresh_all fetches
 
 
 @pytest.mark.asyncio
@@ -559,6 +571,50 @@ async def test_poll_entry_filters_manual_qq_with_stale_pending_records(db_path: 
         await service._poll_once()
     assert bot.calls == []
     assert (await db.get_records("12345"))[0]["nickname"] == "ManualName"
+
+
+@pytest.mark.asyncio
+async def test_refresh_on_manual_qq_does_not_call_onebot_and_restores_auto(
+    db_path: str, opened_dbs
+):
+    """Explicit refresh skips OneBot only when manual status is still active."""
+    db = await _open_db(db_path)
+    rid = await db.add_sponsor("12345", 10.0, "2026-01-01 10:00:00")
+    rid2 = await db.add_sponsor("67890", 20.0, "2026-01-01 10:00:00")
+    bot = _FakeBot("FetchedName")
+    service = _make_service(db, bot)
+    api = _make_api(db, service)
+
+    with patch(
+        "astrbot_plugin_sponsor_wall.core.webapi.request",
+        FakeRequest({"id": rid, "nickname": "ManualName"}),
+    ):
+        assert (await api._post_update()).status_code == 200
+    with patch(
+        "astrbot_plugin_sponsor_wall.core.webapi.request",
+        FakeRequest({"id": rid2, "nickname": "   "}),
+    ):
+        assert (await api._post_update()).status_code == 200
+    bot.calls.clear()
+
+    # Direct _fetch_one on either manual/manual_empty status returns skipped
+    # without touching the bot (the regression from c310f41:core/nickname.py:157).
+    assert await service._fetch_one("12345", 0) == "skipped"
+    assert await service._fetch_one("67890", 0) == "skipped"
+    assert bot.calls == []
+
+    # Explicit /refresh resets manual status first, then performs the OneBot fetch.
+    with patch(
+        "astrbot_plugin_sponsor_wall.core.webapi.request",
+        FakeRequest({"qq": "12345"}),
+    ):
+        assert (await api._post_refresh()).status_code == 200
+    await asyncio.gather(*service._fetch_tasks)
+    assert len(bot.calls) == 1
+    records = await db.get_records("12345")
+    assert records[0]["nickname"] == "FetchedName"
+    assert records[0]["nickname_status"] == "success"
+    assert not await db.is_manual_nickname("12345")
 
 
 @pytest.mark.asyncio

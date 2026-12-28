@@ -131,27 +131,32 @@ class NicknameService:
 
     async def _fetch_one(
         self, qq: str, retry_count: int = 0, force: bool = False
-    ) -> None:
+    ) -> str:
         """拉取单个 QQ 的昵称；成功写入库，失败按指数退避排入重试队列。
 
         任何异常都不会向外抛出（保证不中断轮询）。自动拉取在任一记录处于
-        manual / manual_empty 时直接跳过；显式刷新（force=True）覆盖手动状态。
+        manual / manual_empty 时直接跳过；显式刷新（force=True）覆盖手动状态
+        并重新恢复自动拉取。
 
         Args:
             qq: 目标 QQ。
             retry_count: 当前重试次数，用于计算退避间隔。
             force: 是否允许覆盖手动管理状态（仅显式刷新使用）。
+
+        Returns:
+            "fetched" 表示已调用 OneBot 并写入或尝试拉取；"skipped" 表示手动
+            管理状态拦截了自动拉取（未调用 OneBot）。
         """
         try:
             if not force and await self.db.is_manual_nickname(qq):
                 # 按 QQ 粒度保护：任一记录被手动管理，后台拉取不得覆盖
                 logger.info(f"昵称由用户手动管理，跳过后台覆盖: qq={qq}")
-                return
+                return "skipped"
             bot = self._get_aiocqhttp_bot()
             if bot is None:
                 # 无目标平台实例：本轮跳过，下一轮轮询再试（不推进退避）
                 logger.warning("未找到 aiocqhttp 平台实例，昵称拉取本轮跳过")
-                return
+                return "fetched"
             info = await asyncio.wait_for(
                 bot.api.call_action("get_stranger_info", user_id=int(qq)),
                 timeout=_FETCH_TIMEOUT,
@@ -160,12 +165,14 @@ class NicknameService:
             if not nickname:
                 logger.warning(f"get_stranger_info 未返回昵称: qq={qq}")
                 await self._schedule_retry(qq, retry_count)
-                return
+                return "fetched"
             await self.db.set_nickname(qq, str(nickname), "success")
             logger.info(f"昵称拉取成功: {qq} -> {nickname}")
+            return "fetched"
         except Exception as e:
             logger.warning(f"昵称拉取失败: qq={qq}, err={e}")
             await self._schedule_retry(qq, retry_count)
+            return "fetched"
 
     async def _schedule_retry(self, qq: str, retry_count: int) -> None:
         """按指数退避计算下次重试时间并持久化（重启不丢队列）。"""

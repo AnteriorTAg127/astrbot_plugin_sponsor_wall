@@ -1,0 +1,15 @@
+{
+  "metadata": {
+    "display_name": "赞助贡献榜"
+  },
+  "views": {
+    "dashboard": {
+      "title": "赞助贡献榜管理"
+    }
+  },
+  "pages": {
+    "dashboard": {
+      "title": "赞助贡献榜管理"
+    }
+  }
+}

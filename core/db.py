@@ -313,6 +313,34 @@ class SponsorDB:
             )
             return False
 
+    async def reset_manual_nicknames(self) -> int:
+        """Restore automatic nickname fetching for all user-managed records.
+
+        Returns:
+            Number of affected records.
+        """
+        placeholders = ", ".join("?" for _ in _MANUAL_NICKNAME_STATUSES)
+        sql = (
+            "UPDATE sponsors SET nickname_status = 'pending', nickname = '',"
+            " retry_count = 0, next_retry_at = 0"
+            f" WHERE nickname_status IN ({placeholders})"
+        )
+        try:
+            if self._conn is None:
+                return 0
+            async with self._lock:
+                cur = await self._conn.execute(sql, (*_MANUAL_NICKNAME_STATUSES,))
+                changed = cur.rowcount
+                await cur.close()
+                await self._conn.commit()
+            return changed
+        except Exception as e:
+            logger.error(
+                f"[sponsor_wall] db.reset_manual_nicknames 失败: {e}",
+                exc_info=True,
+            )
+            return 0
+
     async def update_sponsor(self, record_id: str, **fields: Any) -> None:
         """按白名单字段更新一条记录；白名单外的键被忽略。"""
         allowed = {k: v for k, v in fields.items() if k in _UPDATE_WHITELIST}
